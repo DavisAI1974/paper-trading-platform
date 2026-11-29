@@ -93,7 +93,7 @@ if(!box||!box.dataset.url) return;
 const canvas=document.getElementById('chart-canvas'),ctx=canvas.getContext('2d');
 const tip=document.getElementById('chart-tip'),last=document.getElementById('chart-last');
 const MUTED='#b5c6c5',GRID='#344146',SURFACE='#10191c',MARKET='#3987e5',OURS='#d95926';
-let prints=[],fills=[],run='',nextPrint=-1,nextSeq=-1,scale=1,unit='',minutes=5,pointer=null,busy=false,view=null;
+let prints=[],fills=[],flow=[],nextLine=-1,lineNames=null,run='',nextPrint=-1,nextSeq=-1,scale=1,unit='',minutes=5,pointer=null,busy=false,view=null;
 const clock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 const clockMinutes=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const price=v=>(v/scale).toFixed(3);
@@ -115,13 +115,63 @@ function curve(series,x,y,color,right){
   ctx.lineTo(Math.max(right,pts[pts.length-1][0]),pts[pts.length-1][1]);
   ctx.stroke();
 }
+// The panel is made only when a run's journal holds the rows: a run without them has the page as before.
+let linesCanvas=null,linesLegend=null;
+function linesPanel(){
+  if(linesCanvas) return;
+  linesCanvas=document.createElement('canvas');linesCanvas.id='lines-canvas';linesCanvas.setAttribute('role','img');
+  linesCanvas.setAttribute('aria-label','The stored lines of the trade day sheet, one point a tick');
+  linesCanvas.style.cssText='display:block;width:100%;height:9rem';
+  linesLegend=document.createElement('small');linesLegend.id='lines-legend';
+  document.getElementById('chart-box').after(linesCanvas,linesLegend);
+}
+const DIPOLE_COLOR='#9ce6ba',EXHAUSTION_COLOR='#e5c339';
+function drawFlow(start,end,L,R,x){
+  // Under the price, on the same clock: one point a tick, the stored values as they are; each holds level until the next tick
+  // (straight steps: nothing smoothed, averaged or put on a time grid). A tick with no value leaves a gap.
+  const shown=flow.filter(r=>r[0]>=start&&r[0]<=end);
+  if(!flow.length){if(linesCanvas) linesCanvas.hidden=linesLegend.hidden=true;return}
+  linesPanel();linesCanvas.hidden=linesLegend.hidden=false;
+  const ratio=window.devicePixelRatio||1,w=linesCanvas.clientWidth,h=linesCanvas.clientHeight,c=linesCanvas.getContext('2d');
+  if(linesCanvas.width!==Math.round(w*ratio)||linesCanvas.height!==Math.round(h*ratio)){linesCanvas.width=Math.round(w*ratio);linesCanvas.height=Math.round(h*ratio)}
+  c.setTransform(ratio,0,0,ratio,0,0);c.clearRect(0,0,w,h);
+  let lo=Infinity,hi=-Infinity;
+  for(const r of shown) for(const v of [r[1],r[2]]) if(v!==null){lo=Math.min(lo,v);hi=Math.max(hi,v)}
+  if(lo===Infinity){lo=-1;hi=1}
+  if(lo===hi){lo-=0.5;hi+=0.5}
+  const pad=(hi-lo)*0.08;lo-=pad;hi+=pad;
+  const T=6,B=h-6,y=v=>T+(hi-v)/(hi-lo)*(B-T),xx=t=>L+(t-start)/Math.max(end-start,1)*(R-L);
+  c.font='12px system-ui,sans-serif';c.textBaseline='middle';c.textAlign='right';c.lineWidth=1;
+  for(const v of [lo+pad,0,hi-pad]) if(v>=lo&&v<=hi){const gy=Math.round(y(v))+0.5;c.strokeStyle=GRID;c.beginPath();c.moveTo(L,gy);c.lineTo(R,gy);c.stroke();c.fillStyle=MUTED;c.fillText(v.toFixed(3),L-7,gy)}
+  c.strokeStyle=MUTED;c.strokeRect(L+0.5,T+0.5,R-L,B-T);
+  c.save();c.beginPath();c.rect(L,T,R-L,B-T);c.clip();
+  for(const [index,color] of [[1,DIPOLE_COLOR],[2,EXHAUSTION_COLOR]]){
+    c.strokeStyle=color;c.lineWidth=2;c.beginPath();let prev=null;
+    for(const r of shown){
+      const v=r[index];
+      if(v===null){prev=null;continue}
+      if(prev===null) c.moveTo(xx(r[0]),y(v)); else {c.lineTo(xx(r[0]),y(prev));c.lineTo(xx(r[0]),y(v))}
+      prev=v;
+    }
+    if(prev!==null) c.lineTo(R,y(prev));
+    c.stroke();
+  }
+  c.restore();
+  if(lineNames){
+    linesLegend.replaceChildren();
+    for(const [name,color] of [[lineNames.dipole,DIPOLE_COLOR],[lineNames.exhaustion,EXHAUSTION_COLOR]]){
+      const sw=document.createElement('span');sw.className='sw';sw.style.background=color;
+      linesLegend.append(sw,name);
+    }
+  }
+}
 function draw(){
   const ratio=window.devicePixelRatio||1,w=canvas.clientWidth,h=canvas.clientHeight;
   if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio)}
   ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);view=null;
   if(!prints.length&&!fills.length){last.textContent=run?'No traded price has reached the page for this run yet.':'';tip.hidden=true;return}
-  const newest=Math.max(prints.length?prints[prints.length-1][0]:0,fills.length?fills[fills.length-1][0]:0);
-  const oldest=Math.min(prints.length?prints[0][0]:newest,fills.length?fills[0][0]:newest);
+  const newest=Math.max(prints.length?prints[prints.length-1][0]:0,fills.length?fills[fills.length-1][0]:0,flow.length?flow[flow.length-1][0]:0);
+  const oldest=Math.min(prints.length?prints[0][0]:newest,fills.length?fills[0][0]:newest,flow.length?flow[0][0]:newest);
   const end=newest,start=minutes?Math.max(oldest,end-minutes*60000):oldest;
   // The closes a run's own stop makes are not trade data and are left off the line: sent all at once, they walk through the book.
   const market=prints.filter(p=>p[0]>=start),ours=fills.filter(f=>f[0]>=start&&f[5]);
@@ -163,6 +213,7 @@ function draw(){
   if(prints.length){const p=prints[prints.length-1];words.push('Market last traded '+price(p[1])+' at '+clock.format(new Date(p[0])))}
   if(fills.length){const f=fills[fills.length-1];words.push('our last fill '+price(f[1])+' ('+f[4]+' '+f[2]+') at '+clock.format(new Date(f[0])))}
   last.textContent=words.join(' · ')+' · '+unit+', Eastern tape time';
+  drawFlow(start,end,L,R,x);
   view={market,ours,x,T,B};
   hover();
 }
@@ -201,14 +252,16 @@ async function poll(){
   busy=true;
   try{
     const url=new URL(box.dataset.url,location.href);
-    url.searchParams.set('known',run);url.searchParams.set('after_print',nextPrint);url.searchParams.set('after_seq',nextSeq);
+    url.searchParams.set('known',run);url.searchParams.set('after_print',nextPrint);url.searchParams.set('after_seq',nextSeq);url.searchParams.set('after_line',nextLine);
     const response=await fetch(url,{headers:{Accept:'application/json'}});
     if(response.ok){
       const data=await response.json();
-      if(data.run!==run){prints=[];fills=[];run=data.run}
+      if(data.run!==run){prints=[];fills=[];flow=[];run=data.run}
       scale=data.scale;unit=data.unit;nextPrint=data.next_print;nextSeq=data.next_seq;
       for(const p of data.prints) prints.push(p);
       for(const f of data.fills) fills.push(f);
+      for(const l of data.lines||[]) flow.push(l);
+      nextLine=data.next_line;lineNames=data.line_names||null;
       draw();
     }
   }catch(error){}

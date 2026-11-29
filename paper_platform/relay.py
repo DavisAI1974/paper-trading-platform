@@ -187,7 +187,7 @@ def relay():
 
     @app.get("/api/chart", dependencies=[Depends(viewer)])
     def chart(run: str | None = None, market: str = "nymex-ng", rule: str = "", known: str = "",
-              after_print: int = -1, after_seq: int = -1):
+              after_print: int = -1, after_seq: int = -1, after_line: int = -1):
         """The price graph's points since the page last asked: the market's traded prices and this run's paper fills.
         Every trade of the tape is kept at its nanosecond time; the drawing gets milliseconds, which a browser
         holds exactly, and asks again from the last trade's place on the tape."""
@@ -200,8 +200,8 @@ def relay():
             state = session_state(db, run, market)
             current = state.get("run")
             if current != known:
-                after_print, after_seq = -1, -1  # another run than the page holds: from its beginning
-            samples = fills = []
+                after_print, after_seq, after_line = -1, -1, -1  # another run than the page holds: from its beginning
+            samples = fills = flow = []
             if current:
                 samples = db.execute(
                     "SELECT position,received,price FROM tape_prints WHERE run=? AND position>? "
@@ -213,6 +213,14 @@ def relay():
                     "SELECT sequence,body FROM events WHERE run=? AND sequence>? "
                     "AND json_extract(body,'$.kind')='fill'" + conditions + " ORDER BY sequence LIMIT 2000",
                     args).fetchall()
+                # The run's stored dipole and exhaustion values, one journal row a tick, as written (none: a run without them).
+                flow = db.execute(
+                    "SELECT sequence,body FROM events WHERE run=? AND sequence>? "
+                    "AND json_extract(body,'$.kind')='flow line' ORDER BY sequence LIMIT 4000", (current, after_line)).fetchall()
+        lines = []
+        for _, body in flow:
+            row = json.loads(body)
+            lines.append([int(row["received"]) // 1_000_000, row["dipole"], row["exhaustion"], row["position"], str(row["received"])])
         marks = []
         for _, body in fills:
             fill = json.loads(body)
@@ -222,7 +230,10 @@ def relay():
                     unit=profile["price_unit"],
                     prints=[[received // 1_000_000, traded] for _, received, traded in samples],
                     next_print=samples[-1][0] if samples else after_print,
-                    fills=marks, next_seq=fills[-1][0] if fills else after_seq)
+                    fills=marks, next_seq=fills[-1][0] if fills else after_seq,
+                    lines=lines, next_line=flow[-1][0] if flow else after_line,
+                    line_names=dict(dipole="dipole (60 s), natural gas, from the trade day's sheet",
+                                    exhaustion="exhaustion (20 s), natural gas, from the trade day's sheet"))
 
     def recent_runs(db, market):
         return db.execute(
@@ -288,6 +299,8 @@ def relay():
                 last_sent = cursor
                 for cursor, body in batch:
                     event = json.loads(body)
+                    if html and event["kind"] == "flow line":
+                        continue    # drawn on the chart, one point a tick: not a card
                     if rule and event.get("rule") != rule and not (html and event["kind"] == "status"):
                         continue
                     last_sent = cursor
@@ -357,7 +370,7 @@ def relay():
         return stream_rows(after, rule, True, current, market, True, latest=latest)
 
     def event_history(db, run, rule, before):
-        conditions = ["run=?"]
+        conditions = ["run=?", "json_extract(body,'$.kind')!='flow line'"]
         args = [run]
         if rule:
             conditions.append("(json_extract(body,'$.rule')=? OR json_extract(body,'$.kind')='status')")
