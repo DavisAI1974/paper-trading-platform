@@ -171,18 +171,15 @@ jobs:
         if: ${{ inputs.graph_follower }}
         env:
           MARKETS_REF: ${{ inputs.markets_ref }}
-          MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
         run: |
           # Only what tools/kgraph/live.py imports (tools/exp_dag.py, tools/kgraph/); it imports the standard library only,
           # so nothing is installed. One branch, one commit, no tags.
-          auth=$(printf 'x-access-token:%s' "$MARKETS_DATA_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
           git init --quiet markets-follower
           cd markets-follower
           git remote add origin https://github.com/DavisAI1974/Markets.git
           git sparse-checkout init --no-cone
           printf '%s\n' /tools/__init__.py /tools/exp_dag.py /tools/kgraph/ | git sparse-checkout set --no-cone --stdin
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --depth=1 --no-tags origin "+refs/heads/$MARKETS_REF:refs/remotes/origin/$MARKETS_REF"
+          git fetch --depth=1 --no-tags origin "+refs/heads/$MARKETS_REF:refs/remotes/origin/$MARKETS_REF"
           git checkout --quiet --detach "refs/remotes/origin/$MARKETS_REF"
           python -c "import tools.kgraph.live"
       - uses: ./.github/actions/markets-data
@@ -262,7 +259,6 @@ jobs:
         if: ${{ always() && inputs.graph_follower }}
         env:
           WAIT: ${{ inputs.follower_wait_minutes }}
-          MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
         run: |
           shopt -s nullglob
           logs=("$GITHUB_WORKSPACE"/purchased-inputs/paper-trading/*.graph-follower.log)
@@ -289,10 +285,12 @@ jobs:
             echo "The follower wrote nothing under graph/ or experiments/: nothing pushed." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [[ -z "${SSH_AUTH_SOCK:-}" ]]; then
+            echo "No ssh agent in this job (SSH_AUTH_SOCK is empty): the graph was not pushed." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           git -c user.name="NG Paper Recorder" -c user.email=paper@users.noreply.github.com commit --quiet -m "Graph follower output for paper run $RUN_ID [skip ci]"
-          auth=$(printf 'x-access-token:%s' "$MARKETS_DATA_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push https://github.com/DavisAI1974/markets-data.git "HEAD:refs/heads/graph-follow/$RUN_ID"
+          git push git@github.com:DavisAI1974/markets-data.git "HEAD:refs/heads/graph-follow/$RUN_ID"
           echo "Pushed to graph-follow/$RUN_ID." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "Follower: upload the log"
         if: ${{ always() && inputs.graph_follower }}

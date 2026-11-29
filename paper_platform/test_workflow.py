@@ -69,3 +69,28 @@ def test_the_follower_is_refused_for_a_receipt_replay(workflow):
     select = step(workflow, "Select the replay instructions")
     assert "GRAPH_FOLLOWER" in select["env"] and "original_run" in str(select["env"])
     assert "GRAPH_FOLLOWER" in select["run"]
+
+
+def follower_steps(workflow):
+    return [s for s in steps(workflow) if s.get("name", "").startswith("Follower:") and "run" in s]
+
+
+def test_the_follower_steps_use_no_token_and_no_extraheader(workflow):
+    for s in follower_steps(workflow):
+        text = str(s.get("env", "")) + s["run"]
+        assert "MARKETS_DATA_TOKEN" not in text and "extraheader" not in text and "auth=" not in text, s["name"]
+
+
+def test_the_markets_fetch_is_a_plain_https_fetch(workflow):
+    run = step(workflow, "Follower: check out Markets")["run"]
+    assert "https://github.com/DavisAI1974/Markets.git" in run
+    assert " fetch --depth=1 --no-tags origin " in run and "python -c \"import tools.kgraph.live\"" in run
+
+
+def test_the_graph_push_goes_over_ssh_with_the_jobs_agent_and_a_missing_agent_is_seen(workflow):
+    run = step(workflow, "Follower: wait, keep what it wrote")["run"]
+    push = [line for line in run.splitlines() if " push " in line]
+    assert len(push) == 1 and "git@github.com:DavisAI1974/markets-data.git" in push[0]
+    assert "https://" not in push[0]
+    guard = run.index('-z "${SSH_AUTH_SOCK:-}"')
+    assert guard < run.index(push[0]) and "exit 1" in run[guard:run.index(push[0])]
