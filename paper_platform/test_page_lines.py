@@ -126,8 +126,9 @@ def test_a_signal_the_decider_skipped_is_a_card_of_its_own_with_its_reason_word_
         cards = [c for c in text.split("<article>")[1:] if "second decider: skip" in c and a["why"] in c]
         assert len(cards) == 1, a["why"]
         card = cards[0]
-        for need in (sig["rule"], sig["side"], str(sig["received"]), str(sig["bid"]), str(sig["ask"])):
+        for need in (sig["rule"], sig["side"], str(sig["received"]), f"bid {sig['bid'] / 1e9:.3f} · ask {sig['ask'] / 1e9:.3f} USD/MMBtu"):
             assert need in card, need
+        assert str(sig["bid"]) not in card and str(sig["ask"]) not in card      # a price, not the tape's whole units
         assert "timer signal" not in card
 
 
@@ -152,3 +153,45 @@ def test_a_timer_signal_the_program_could_not_read_says_so(tmp_path, monkeypatch
     _post(other, headers, path)
     text = _page_text(other, auth2, rows[0]["run"])
     assert any("timer signal" in c and "second decider: skip" in c for c in text.split("<article>")[1:])
+
+
+# ------------------------------------------------------------------------------------------------------------- F4
+def test_an_open_trades_card_shows_its_open_profit_and_its_highest_so_far_updated_as_rows_arrive(tmp_path, monkeypatch):
+    if not JOURNAL.exists():
+        pytest.skip("PAGE_JOURNAL is not set to the events.jsonl of a first-50-rows chain")
+    from .market import markets
+    profile = markets()["nymex-ng"]
+    rows = [json.loads(l) for l in JOURNAL.read_text().splitlines() if l.strip()]
+    opens = [r for r in rows if r["kind"] == "open trade"]
+    trade = opens[0]["trade_id"]
+    mine = [r for r in opens if r["trade_id"] == trade]
+    assert len(mine) >= 2
+    client, auth, headers = _client(tmp_path, monkeypatch)
+
+    def money(units):
+        dollars = int(units) / profile["price_scale"] * profile["contract_size"]
+        return f"{'-' if dollars < 0 else '+'}${abs(dollars):,.2f}"
+
+    def feed_until(sequence, start):
+        for r in rows[start:]:
+            if r["sequence"] > sequence:
+                return r["sequence"]
+            status = dict(run=r["run"], market=r["market"], events=r["sequence"] + 1, status="active")
+            assert client.post("/ingest", json=dict(event=wire(r), status=status), headers=headers).status_code == 200
+        return len(rows)
+
+    start = 0
+    for figure in (mine[0], mine[1]):
+        feed_until(figure["sequence"], start)
+        start = next(i for i, r in enumerate(rows) if r["sequence"] == figure["sequence"]) + 1
+        text = htmltext.unescape(client.get("/", params=dict(run=rows[0]["run"]), auth=auth).text)
+        card = next(c for c in text.split('<details id="trade-') if f"Trade · {trade}</small>" in c).split("</details>")[0]
+        assert "open P/L, paper, no trade cost" in card and money(figure["open_profit"]) in card
+        assert "highest open profit" in card and money(figure["highest_open_profit"]) in card
+        assert f"{figure['quote'] / 1e9:.3f}" in card and ("best bid" if figure["quote_side"] == "bid" else "best offer") in card
+        assert "open trade" not in text.replace("open trade holds", "")          # a figure, never a card of its own
+    # flat at the end of the journal: the closed figure stands and no open figure is shown
+    feed_until(10 ** 9, start)
+    text = htmltext.unescape(client.get("/", params=dict(run=rows[0]["run"]), auth=auth).text)
+    card = next(c for c in text.split('<details id="trade-') if f"Trade · {trade}</small>" in c).split("</details>")[0]
+    assert "P/L · paper fills" in card and "open P/L" not in card

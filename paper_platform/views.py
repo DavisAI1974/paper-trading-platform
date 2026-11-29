@@ -73,7 +73,7 @@ def decider_line(d, trade_id=None):
     return f"<small>{words}</small>"
 
 
-def decider_skip_card(answer, signal):
+def decider_skip_card(answer, signal, profile):
     """The card of a signal the second decider skipped: the rule, the side, the time to the nanosecond, the bid and ask, and its
     reason word for word. A timer signal it could not read says so."""
     d = answer
@@ -81,9 +81,29 @@ def decider_skip_card(answer, signal):
     return ("<article>" + f"<strong>{e(signal.get('rule'))} · second decider: skip</strong>"
             f"<p>{e(d.get('why') or '')}</p>"
             f"<small>{e(signal.get('rule'))} · {e(signal.get('side'))} · signal {e(signal.get('received'))} ns · "
-            f"{eastern_time(signal['received'])} · bid {e(signal.get('bid'))} · ask {e(signal.get('ask'))}{timer}</small>"
+            f"{eastern_time(signal['received'])} · {prices(signal, profile)}{timer}</small>"
             + (f"<small>Rested on {', '.join(e(i) for i in d['rests_on'])}</small>" if d.get("rests_on") else "")
             + "</article>")
+
+
+def open_line(trade, profile):
+    """An OPEN trade's figures, from the journal's newest `open trade` row: its open P/L against the price its exit reads (a long the
+    best bid, a short the best offer), gross, and its highest open profit so far. Empty when the trade is flat or the run has none."""
+    o = trade.get("open")
+    if not o:
+        return ""
+
+    def money(units):
+        points = Decimal(int(units)) / profile["price_scale"]
+        size = profile.get("contract_size")
+        dollars = f"{'-' if points < 0 else '+'}${abs(points * size):,.2f} · " if size else ""
+        return f"{dollars}{points:+f} {e(profile['price_unit'])}"
+    held = int(o["held"])
+    side = "best bid" if o["quote_side"] == "bid" else "best offer"
+    return (f"<span class='trade-end'><b>open P/L, paper, no trade cost</b> · {money(o['open_profit'])} · "
+            f"{abs(held)} contract{'s' if abs(held) != 1 else ''} {'long' if held > 0 else 'short'} against the {side} "
+            f"{price(o['quote'], profile)} · {eastern_time(o['received'])}</span>"
+            f"<span class='trade-end'><b>highest open profit</b> · {money(o['highest_open_profit'])}</span>")
 
 
 def trade_card(trade, profile):
@@ -156,7 +176,7 @@ def trade_card(trade, profile):
     fields = [f'<details id="trade-{e(rule)}-{e(key)}" class="trade-row"><summary><b>{e(rule)} · {e(side)}</b>',
               endpoint(enter_label, timing["time_in"], no_entry, entry_intent),
               endpoint(exit_label, timing["time_out"], no_exit, exit_intent),
-              result_line(trade, profile),
+              result_line(trade, profile) + open_line(trade, profile),
               f'</summary><small>Trade · {e(key)}</small>']
     if trade.get("decider"):
         fields.append(decider_line(trade["decider"], trade_id=key))
@@ -216,7 +236,7 @@ def trade_card(trade, profile):
 def card(event, profile, decider=None):
     """`decider`: for an answer row the second decider skipped, dict(answer=<decider_rows entry>, signal=<the signal's row>)."""
     if decider is not None and event.get("kind") == "answer" and event.get("action") == "skip":
-        return decider_skip_card(decider["answer"], decider["signal"])
+        return decider_skip_card(decider["answer"], decider["signal"], profile)
     fields = [
         f"<strong>{e(' · '.join(str(event[k]) for k in ('rule', 'kind', 'action') if event.get(k)))}</strong>",
         f"<p>{e(event.get('reason', ''))}</p>",

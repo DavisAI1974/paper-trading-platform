@@ -58,6 +58,18 @@ def decider_rows(db, run, through=None):
     return out
 
 
+def open_figures(db, run, through=None):
+    """{trade id: the newest `open trade` row of the run's journal (at or before `through`)}: the open profit of a trade that holds a
+    contract, written by the run program one a tick for open trades only. Empty for a run that has none (last time's runs)."""
+    where, params = "run=?", [run]
+    if through is not None:
+        where += " AND sequence<=?"
+        params.append(through)
+    rows = db.execute(f"SELECT body, MAX(sequence) FROM events WHERE {where} AND json_extract(body,'$.kind')='open trade' "
+                      "GROUP BY json_extract(body,'$.trade_id')", params).fetchall()
+    return {json.loads(body)["trade_id"]: json.loads(body) for body, _ in rows}
+
+
 def _endpoint(event, reason):
     if event is None:
         return None
@@ -194,8 +206,12 @@ def trade_rows(db, run, rule=None, *, trade_id=None, through=None):
                 row["entry_signal"] = parent
     ordered = list(reversed(rows.values()))
     deciders = decider_rows(db, run, through) if ordered else {}
+    figures = open_figures(db, run, through) if ordered else {}
     for row in ordered:
         row["decider"] = deciders.get(row["trade_id"].split("/")[0])
+        row["open"] = figures.get(row["trade_id"]) if figures else None
         row["timing"] = _timing(row)
         row["result"] = _result(row)
+        if row["result"] is not None:
+            row["open"] = None          # flat: the figure is the closed one
     return ordered

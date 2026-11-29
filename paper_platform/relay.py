@@ -300,7 +300,7 @@ def relay():
                                 event = json.loads(body)
                                 if not event.get("trade_id") or (rule and event.get("rule") != rule):
                                     continue
-                                order = event.get("kind") in ("paper order", "fill", "order status")
+                                order = event.get("kind") in ("paper order", "fill", "order status", "open trade")
                                 signal = event["kind"] == "signal" and event.get("action") in (
                                     "open", "close", "exit", "not scored", "observation interrupted"
                                 )
@@ -318,14 +318,15 @@ def relay():
                 last_sent = cursor
                 for cursor, body in batch:
                     event = json.loads(body)
-                    if html and event["kind"] == "flow line":
-                        continue    # drawn on the chart, one point a tick: not a card
+                    if html and event["kind"] in ("flow line", "open trade") and not (
+                            event["kind"] == "open trade" and cursor in trade_updates):
+                        continue    # drawn on the chart, one point a tick, or only a trade card's figure: not a card
                     if rule and event.get("rule") != rule and not (html and event["kind"] == "status"):
                         continue
                     last_sent = cursor
                     if html:
                         reason = event.get("reason") if event["kind"] == "status" else None
-                        payload = dict(html=card(event, profile, skips.get(event["sequence"])), status=reason if reason and reason != "started" else "active")
+                        payload = dict(html="" if event["kind"] == "open trade" else card(event, profile, skips.get(event["sequence"])), status=reason if reason and reason != "started" else "active")
                         if cursor in trade_updates:
                             trade = trade_updates[cursor]
                             payload.update(trade_id=trade["trade_id"], trade_rule=trade["rule"],
@@ -389,7 +390,7 @@ def relay():
         return stream_rows(after, rule, True, current, market, True, latest=latest)
 
     def event_history(db, run, rule, before):
-        conditions = ["run=?", "json_extract(body,'$.kind')!='flow line'"]
+        conditions = ["run=?", "json_extract(body,'$.kind') NOT IN ('flow line','open trade')"]
         args = [run]
         if rule:
             conditions.append("(json_extract(body,'$.rule')=? OR json_extract(body,'$.kind')='status')")
