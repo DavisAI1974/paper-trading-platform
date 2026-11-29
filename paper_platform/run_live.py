@@ -48,6 +48,8 @@ def main():
     parser.add_argument("--trade-day", type=date.fromisoformat, required=True)
     parser.add_argument("--message-budget", type=int, required=True)
     parser.add_argument("--event-budget", type=int, required=True)
+    parser.add_argument("--graph-follower", type=Path, help="a Markets checkout; handed on to the run")
+    parser.add_argument("--graph-data", type=Path, help="the markets-data checkout for the follower; handed on to the run")
     parser.add_argument("--greg-go", action="store_true")
     parser.add_argument("--go", type=Path, help="the go file (written by the main session on Greg's word)")
     args = parser.parse_args()
@@ -59,6 +61,8 @@ def main():
             stretch=dict(market="nymex-ng", start_after_minutes=None, stop_after_minutes=None, source="capture")))
     except GoRefused as error:
         parser.error(str(error))
+    if bool(args.graph_follower) != bool(args.graph_data):
+        parser.error("--graph-follower and --graph-data are given together")
     started = run_start_ns()
     os.environ["PAPER_RUN_STARTED_NS"] = str(started)
     deadline = started / 1_000_000_000 + LIMIT_SECONDS
@@ -114,7 +118,9 @@ def main():
             paper = launch("run", [*common, "--market", "nymex-ng", "--message-budget", args.message_budget,
                                    "--event-budget", args.event_budget, "--execution-plan", bound_plan, "--capture", db,
                                    "--capture-connection", connection, "--greg-go",
-                                   "--go", go["file"], "--go-program", "paper_platform.run_live"],
+                                   "--go", go["file"], "--go-program", "paper_platform.run_live",
+                                   *(["--graph-follower", args.graph_follower, "--graph-data", args.graph_data]
+                                     if args.graph_follower else [])],
                            notices | {"PAPER_RELAY_TOKEN", "MARKETS_DATA_TOKEN", "SSH_AUTH_SOCK"})
             while paper.poll() is None and recorder.poll() is None and backup.poll() is None:
                 if stopping.wait(0.2) or time.monotonic() >= deadline:

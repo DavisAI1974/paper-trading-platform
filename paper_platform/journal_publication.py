@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 
 
 @dataclass(frozen=True)
@@ -16,8 +17,30 @@ class JournalCut:
     sizes: dict[str, int]
 
 
+PLATFORM = Path(__file__).resolve().parent.parent
+FOLLOWER_LOG = "graph-follower.log"
+
+
+def follower_command(graph_data, run, platform=PLATFORM):
+    return ["python3", "-m", "tools.kgraph.live", "follow", "--data", str(graph_data), "--run", run,
+            "--watch", "--fetch", "--platform", str(platform)]
+
+
+def launch_follower(command, cwd, output):
+    # Detached: its own session, no input, output appended to a file. The run never waits on it.
+    with open(output, "ab") as log:
+        return subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+
+
 class GitJournal:
-    def __init__(self, session, publication, *, newest_only=False):
+    def __init__(self, session, publication, *, newest_only=False, follower=None, launcher=launch_follower):
+        # follower: dict(markets=<Markets checkout>, data=<markets-data checkout>) or None. When given, the
+        # first successful push of the run's branch starts the live graph follower once (`_start_follower`).
+        self.follower, self.launcher, self.follower_done = follower, launcher, False
+        if follower is None:
+            session.initial["graph_follower"] = dict(
+                started=False, reason="no follower started: --graph-follower and --graph-data were not given")
         # newest_only: the runner does not wait for each push (run.py, --keep-tape-pace), so the worker
         # publishes the newest boundary waiting and leaves out the ones before it. Each boundary is a longer
         # prefix of the same files, so the newest holds every order and fill of the ones left out.
@@ -112,11 +135,36 @@ class GitJournal:
                 try:
                     self.git("push", self.push_url, self.commit + ":" + self.ref)
                     self.pushed = self.commit
+                    self._start_follower()
                     return
                 except (RuntimeError, subprocess.TimeoutExpired):
                     if attempt == 2:
                         raise
                     time.sleep(2 ** attempt)
+
+    def _start_follower(self):
+        # Once, at the first successful push. Whatever goes wrong is recorded and never raised: the follower
+        # must not stop or delay the run.
+        if self.follower is None or self.follower_done:
+            return
+        self.follower_done = True
+        run, output = self.session.run, self.session.folder / FOLLOWER_LOG
+        command = follower_command(self.follower["data"], run)
+        try:
+            markets = Path(self.follower["markets"])
+            if not markets.is_dir():
+                raise FileNotFoundError(f"the Markets folder {markets} is missing")
+            process = self.launcher(command, markets, output)
+            record = dict(started=True, command=command, pid=process.pid, output=str(output),
+                          time=datetime.now(timezone.utc).isoformat())
+        except BaseException as error:
+            record = dict(started=False, command=command, output=str(output),
+                          time=datetime.now(timezone.utc).isoformat(),
+                          reason=f"the follower could not be started: {type(error).__name__}: {error}")
+            if not isinstance(error, Exception):
+                self.session.initial["graph_follower"] = record
+                raise
+        self.session.initial["graph_follower"] = record
 
     def _publish(self, cut):
         # An ambiguous push may already have reached GitHub. Retry its exact

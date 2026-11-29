@@ -254,7 +254,12 @@ def main():
     # run_live starts this entry on the live capture under its own go: it names itself here so the one go file
     # that allowed run_live is read against the arguments this entry was given.
     p.add_argument("--go-program", default="paper_platform.run", choices=("paper_platform.run", "paper_platform.run_live"))
+    p.add_argument("--graph-follower", type=Path,
+                   help="a Markets checkout: the first push of the run's branch starts its live graph follower")
+    p.add_argument("--graph-data", type=Path, help="the markets-data checkout the follower writes its graph into")
     args = p.parse_args()
+    if bool(args.graph_follower) != bool(args.graph_data):
+        p.error("--graph-follower and --graph-data are given together")
     if args.answers and args.replay_receipt:
         p.error("a receipt replay takes no answers: it follows the original run's recorded rows")
     if args.stop_after_minutes is not None and args.stop_after_minutes <= 0:
@@ -347,7 +352,8 @@ def main():
         pending = deque()
         with (s.folder / "events.jsonl").open(encoding="utf8") as f:
             pending.extend(json.loads(row) for row in f)
-        writer = GitJournal(s, pub, newest_only=args.keep_tape_pace)
+        writer = GitJournal(s, pub, newest_only=args.keep_tape_pace,
+                           follower=dict(markets=args.graph_follower, data=args.graph_data) if args.graph_follower else None)
 
         def record_event(event):
             pending.append(event)

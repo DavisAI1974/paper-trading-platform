@@ -275,7 +275,12 @@ def main():
     parser.add_argument("--keep-market", action="store_true",
                         help="with --keep: also keep the market's own quotes and prints for the stretch (quotes.jsonl, "
                              "prints.jsonl); never given to a decider")
+    parser.add_argument("--graph-follower", type=Path,
+                   help="a Markets checkout: a trial publishes no branch, so none is started; the last line says so its live graph follower")
+    parser.add_argument("--graph-data", type=Path, help="the markets-data checkout the follower writes its graph into")
     args = parser.parse_args()
+    if bool(args.graph_follower) != bool(args.graph_data):
+        parser.error("--graph-follower and --graph-data are given together")
     if args.from_minute < 0 or args.minutes <= 0:
         parser.error("the stretch begins at or after the open and holds a positive number of minutes")
     if args.keep_market and not args.keep:
@@ -369,6 +374,7 @@ def main():
             figures=figures(rows, lines), run=session.run, status=session.state, trade_day=args.trade_day.isoformat(),
             stretch_tape_ns=[begin, end], code_commit=session.revision, plan=str(args.plan), exit=plan.get("exit"),
             messages=session.cursor + 1, kept=str(kept) if kept else None,
+            graph_follower=dict(started=False, reason="no follower started: a trial publishes no run branch"),
             **(dict(kept_market=kept_market) if kept_market is not None else {})), separators=(",", ":")))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
