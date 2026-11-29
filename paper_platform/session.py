@@ -11,8 +11,6 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from crypto_ng.tick import NS
-
 from .answers import validate, validate_decision
 from .causal_gate import PreflightDeadline, check_prefix
 from .engine import Engine
@@ -20,6 +18,9 @@ from .feed import HistoricalFeed
 from .rulebook import RULES, catalogue
 from .market import replay_market
 from .run_clock import CLOCK_STOP, LIMIT_SECONDS, clock_stop, run_start_ns
+
+
+NS_PER_SECOND = 1_000_000_000  # the platform's own: nanoseconds in a second
 
 
 def git(root, *args):
@@ -339,8 +340,8 @@ class Session:
             rule_files={k: digest(RULES / (k + ".json")) for k in self.rules},
             causal_check=causal_check,
             constants=dict(
-                dipole_seconds=self.engine.inputs.dipole.width / NS,
-                exhaustion_seconds=self.engine.inputs.exhaustion.width / NS,
+                dipole_seconds=self.engine.inputs.dipole.width / NS_PER_SECOND,
+                exhaustion_seconds=self.engine.inputs.exhaustion.width / NS_PER_SECOND,
                 stop_seconds=LIMIT_SECONDS,
                 clock_stop_seconds=self.stop_seconds,
                 clock_stop=self.clock_stop,
@@ -838,11 +839,11 @@ class Session:
         """Decider only. The window of raw messages kept for the question, a declared input of the trial."""
         from collections import deque
         if seconds is None:
-            seconds = self.engine.inputs.dipole.width // NS  # the dipole line's own width
+            seconds = self.engine.inputs.dipole.width // NS_PER_SECOND  # the dipole line's own width
         if not seconds > 0:
             raise ValueError("the decider's MBO window is a positive number of seconds")
         self.decider_mbo_window_s = seconds
-        self.decider_mbo_window_ns = round(seconds * NS)
+        self.decider_mbo_window_ns = round(seconds * NS_PER_SECOND)
         self._mbo = deque()
         self._mbo_counts = dict(stepped=0, in_trade_day=0, prints_in_trade_day=0,
                                 stepped_since_paced_start=0, prints_since_paced_start=0)
@@ -1016,8 +1017,8 @@ class Session:
                 return None
             inputs = self.engine.inputs
             return dict(
-                dipole=dict(value=t["dipole"], width_s=inputs.dipole.width // NS),
-                exhaustion=dict(value=t["exhaustion"], width_s=inputs.exhaustion.width // NS),
+                dipole=dict(value=t["dipole"], width_s=inputs.dipole.width // NS_PER_SECOND),
+                exhaustion=dict(value=t["exhaustion"], width_s=inputs.exhaustion.width // NS_PER_SECOND),
             )
         except Exception:
             return None

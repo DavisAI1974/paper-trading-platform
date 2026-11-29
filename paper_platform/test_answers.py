@@ -997,3 +997,19 @@ def test_two_keys_that_become_the_same_string_are_both_named_and_neither_is_kept
     clash = [e for e in left_out if "same string" in e["reason"]]
     assert sorted(e["name"] for e in clash) == ["stand['1']", "stand[1]"]
     assert all("'1'" in e["reason"] for e in clash)
+
+
+def test_session_takes_nothing_of_crypto_ng_but_reads_and_line():
+    import ast
+    from pathlib import Path
+    import paper_platform.session as session
+    tree = ast.parse(Path(session.__file__).read_text(encoding="utf8"))
+    taken = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "crypto_ng":
+            taken += [(node.module, a.name) for a in node.names]
+        if isinstance(node, ast.Import):
+            taken += [(a.name, None) for a in node.names if a.name.split(".")[0] == "crypto_ng"]
+    assert all(module == "crypto_ng.tick" and name in ("reads", "line") for module, name in taken), taken
+    assert session.NS_PER_SECOND == 1_000_000_000
+    assert not hasattr(session, "NS")
