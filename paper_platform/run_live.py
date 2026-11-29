@@ -13,6 +13,7 @@ import threading
 import time
 
 from root.calendar import trade_day_bounds, week_sunday
+from .answers import GoRefused, read_go
 from .live_contract import bind_live_plan
 from .run import read_agent_plan
 from .run_clock import LIMIT_SECONDS, run_start_ns
@@ -48,9 +49,16 @@ def main():
     parser.add_argument("--message-budget", type=int, required=True)
     parser.add_argument("--event-budget", type=int, required=True)
     parser.add_argument("--greg-go", action="store_true")
+    parser.add_argument("--go", type=Path, help="the go file (written by the main session on Greg's word)")
     args = parser.parse_args()
     if not args.greg_go or min(args.message_budget, args.event_budget) <= 0:
         parser.error("Greg's go and positive budgets are required")
+    try:  # before the recorder, the feed, the credentials or the run are started
+        go = read_go(args.go, "paper_platform.run_live", dict(
+            trade_day=args.trade_day.isoformat(), answers=False,
+            stretch=dict(market="nymex-ng", start_after_minutes=None, stop_after_minutes=None, source="capture")))
+    except GoRefused as error:
+        parser.error(str(error))
     started = run_start_ns()
     os.environ["PAPER_RUN_STARTED_NS"] = str(started)
     deadline = started / 1_000_000_000 + LIMIT_SECONDS
@@ -105,7 +113,8 @@ def main():
             bound_plan.write_text(json.dumps(resolved), encoding="utf-8")
             paper = launch("run", [*common, "--market", "nymex-ng", "--message-budget", args.message_budget,
                                    "--event-budget", args.event_budget, "--execution-plan", bound_plan, "--capture", db,
-                                   "--capture-connection", connection, "--greg-go"],
+                                   "--capture-connection", connection, "--greg-go",
+                                   "--go", go["file"], "--go-program", "paper_platform.run_live"],
                            notices | {"PAPER_RELAY_TOKEN", "MARKETS_DATA_TOKEN", "SSH_AUTH_SOCK"})
             while paper.poll() is None and recorder.poll() is None and backup.poll() is None:
                 if stopping.wait(0.2) or time.monotonic() >= deadline:

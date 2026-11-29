@@ -69,6 +69,8 @@ For a feed failure the runner cancels resting paper orders, retains any filled c
 
 `paper_platform.trial` and `paper_platform.run` take `--go <file>` and refuse, before the tape, the feed, the data folder or the phone page is touched, when it is missing or does not name this run. A go file is JSON: `go_id`, `given_by`, `his_words`, `given_at`, and `allows` (`program`, `trade_day`, `stretch` as the entry's own arguments name it, and `answers`: whether answers or a decider mailbox may be taken).
 Only the main session writes a go file, on Greg's word; the entry writes its `go_id` and the file's sha256 into `start.json` and the receipt. Code checks that a go names this run, not that Greg gave it.
+Entries behind the lock: `trial`, `run` and `run_live` (which hands its own go to the `run` it starts, with `--go-program`). Entries that put nothing through the engine, so take no go: `record_mbo` and `capture_backup` only record a feed or back up a capture file; `replay_comparison` and `restore_view` read journals already written; `assemble_execution_plan` and `agent_launcher` build a plan or call a model; `agent_budget_hook` is a budget gate.
+What the lock does not hold: `Session` itself takes no go, so code that builds one directly is not stopped.
 
 ## Answers taken during a run
 

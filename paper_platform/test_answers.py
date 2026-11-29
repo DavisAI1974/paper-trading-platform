@@ -1111,3 +1111,19 @@ def test_trial_and_run_refuse_before_opening_anything_without_a_go(tmp_path, mon
         with pytest.raises(SystemExit) as stop:
             entry.main()
         assert stop.value.code == 2 and "program" in capsys.readouterr().err
+
+
+def test_run_live_refuses_before_opening_anything_without_a_go_that_names_it(tmp_path, monkeypatch, capsys):
+    """run_live starts the feed's recorder and the run: it takes the lock first. Nothing here reaches the feed."""
+    from paper_platform import run_live
+    argv = ["x", "--data", str(tmp_path / "no-such-data"), "--checkout", str(tmp_path / "no-such-checkout"),
+            "--trade-day", "2023-10-02", "--message-budget", "10", "--event-budget", "10", "--greg-go"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(SystemExit) as stop:
+        run_live.main()
+    assert stop.value.code == 2 and "go from Greg" in capsys.readouterr().err
+    go = copy.deepcopy(_GO)  # allows.program is the trial's: not run_live's
+    monkeypatch.setattr("sys.argv", argv + ["--go", str(_go_file(tmp_path, go))])
+    with pytest.raises(SystemExit) as stop:
+        run_live.main()
+    assert stop.value.code == 2 and "program" in capsys.readouterr().err

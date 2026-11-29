@@ -251,6 +251,9 @@ def main():
     p.add_argument("--answers", type=Path)
     # The go file (written by the main session on Greg's word). Every mode of this entry reads a tape or a feed.
     p.add_argument("--go", type=Path)
+    # run_live starts this entry on the live capture under its own go: it names itself here so the one go file
+    # that allowed run_live is read against the arguments this entry was given.
+    p.add_argument("--go-program", default="paper_platform.run", choices=("paper_platform.run", "paper_platform.run_live"))
     args = p.parse_args()
     if args.answers and args.replay_receipt:
         p.error("a receipt replay takes no answers: it follows the original run's recorded rows")
@@ -269,7 +272,7 @@ def main():
     if not args.greg_go:
         p.error("Greg must start this run")
     try:  # before the phone page, the data folder, the tape or the feed is touched
-        go = read_go(args.go, "paper_platform.run", dict(
+        go = read_go(args.go, args.go_program, dict(
             trade_day=args.trade_day.isoformat(), answers=bool(args.answers),
             stretch=dict(market=args.market, start_after_minutes=args.start_after_minutes,
                          stop_after_minutes=args.stop_after_minutes,
