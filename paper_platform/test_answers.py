@@ -1,8 +1,66 @@
-"""Checks of paper_platform/answers.py alone. The answer lines are written here; no tape, no market data."""
+"""Checks of paper_platform/answers.py and the session's state, written without opening a tape.
+
+The answer lines and the objects that stand in for the engine, the book and the paper venues are written here. Every
+market figure that is NOT in a section named stand-in comes from a real kept row, read by `kept_rows` below from a
+named commit of markets-data: a signal's tick (position, receive time, exchange time, source reference, best bid and
+best ask) and the instrument definition of the run's own start.json. What no kept record holds (a whole book with its
+queues, the raw MBO messages and trade prints) stays in the checks listed under "STAND-IN" below, each unchanged.
+"""
 
 import json
+import os
+import subprocess
+from functools import lru_cache
+
+import pytest
 
 from paper_platform.answers import FileAnswers, NoAnswers, TimedAnswers, validate
+
+
+# ---- the real record the checks read: the own platform's paper run 036ed57524584afdaeb0bc60be6aaa71 (trade day
+# 2023-10-02), branch origin/paper-runs/036ed...; the commit and the paths are named here and nowhere else.
+_MARKETS_DATA = os.environ.get("MARKETS_DATA", "/home/user/markets-data")
+_RUN = "036ed57524584afdaeb0bc60be6aaa71"
+_COMMIT = "55d8ab3d6590f4ab4403281793b7a39421c3ec61"
+
+
+@lru_cache(maxsize=None)
+def _kept_text(commit, path):
+    try:
+        return subprocess.run(["git", "-C", _MARKETS_DATA, "show", f"{commit}:{path}"], check=True,
+                              capture_output=True, text=True).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        pytest.skip(f"the kept record {commit[:8]}:{path} is not in {_MARKETS_DATA} ({type(error).__name__})")
+
+
+def kept_rows(commit, path, kind):
+    """The rows of kind `kind` of a kept journal (events.jsonl) at `commit`, in the file's own order."""
+    rows = [json.loads(x) for x in _kept_text(commit, path).splitlines()]
+    return [r for r in rows if r["kind"] == kind]
+
+
+def kept_signal(sequence):
+    """The signal row of journal sequence `sequence` of run 036ed..., read from markets-data at the named commit."""
+    for row in kept_rows(_COMMIT, f"paper-trading/{_RUN}/events.jsonl", "signal"):
+        if row["sequence"] == sequence:
+            return row
+    pytest.skip(f"the kept record has no signal of sequence {sequence}")
+
+
+def kept_instrument():
+    """The instrument definition the run was started with (start.json, execution_plan.instrument), as written."""
+    start = json.loads(_kept_text(_COMMIT, f"paper-trading/{_RUN}/start.json"))
+    return dict(start["execution_plan"]["instrument"])
+
+
+# Signal 11 of that run (CL04 open, position 478): a real tick. Its identity and its best bid and ask stand where
+# the checks below need a tick of the tape. Read once; a missing record skips the checks that need it.
+try:
+    _TICK = kept_signal(11)
+except BaseException:  # pytest.skip raises at import: the checks below then name the record and skip
+    _TICK = dict(position=None, received=None, exchange=None, bid=None, ask=None, reference=[None, None])
+_P, _R, _X = _TICK["position"], _TICK["received"], _TICK["exchange"]
+_BID, _ASK, _REF = _TICK["bid"], _TICK["ask"], tuple(_TICK["reference"])
 
 
 def line(**fields):
@@ -253,7 +311,7 @@ def gate_session(decider, rows):
 
 def test_the_gate_opens_an_order_only_on_a_valid_take():
     # Session.record on a stub with no tape and no plan: its journal rows are the stub's list, no engine is called.
-    sig = dict(action="open", rule="CL01", side="buy", trade_id="t1", received=5)
+    sig = dict(action="open", rule="CL01", side="buy", trade_id="t1", received=_R)
 
     class Returns:
         def __init__(self, what):
@@ -293,7 +351,7 @@ def test_a_validator_that_raises_leaves_no_order(monkeypatch):
             return dict(action="take", by="x", asked_at_sequence=0)
 
     s = gate_session(Take(), rows)
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", received=5))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", received=_R))
     assert [r["kind"] for r in rows] == ["signal", "question", "answer"] and rows[2]["action"] == "none"
     assert "KeyError" in rows[2]["reason"]
 
@@ -303,12 +361,12 @@ def test_a_managers_row_is_skipped_when_its_parent_is_not_ordered():
     s = gate_session(None, rows)
     s.answers_unordered.add("t1")
     for trade_id in ("t1", "t1/giveback"):
-        s.record(dict(action="exit", rule="CL01", side="sell", trade_id=trade_id, received=5))
-    s.record(dict(action="exit", rule="CL01", side="sell", trade_id="t2/giveback", received=5))
+        s.record(dict(action="exit", rule="CL01", side="sell", trade_id=trade_id, received=_R))
+    s.record(dict(action="exit", rule="CL01", side="sell", trade_id="t2/giveback", received=_R))
     assert [r["kind"] for r in rows] == ["signal"] * 3 + ["paper order"] and rows[3]["trade_id"] == "t2/giveback"
     rows = []
     s = gate_session(None, rows)  # nothing unordered: as before, and no trade_id needed
-    s.record(dict(action="exit", rule="CL01", side="sell", received=5))
+    s.record(dict(action="exit", rule="CL01", side="sell", received=_R))
     assert [r["kind"] for r in rows] == ["signal", "paper order"]
 
 
@@ -370,20 +428,21 @@ def test_the_gate_puts_the_lines_the_engine_holds_in_the_question_and_its_row():
 
     rows = []
     s = gate_session(Records(), rows)
-    tick = dict(position=11, received=5, exchange=4, dipole=0.5, exhaustion=None)
+    tick = dict(position=_P, received=_R, exchange=_X, dipole=0.5, exhaustion=None)
     s.engine = SimpleNamespace(last=tick, open={}, inputs=SimpleNamespace(
         dipole=SimpleNamespace(width=60 * 10**9), exhaustion=SimpleNamespace(width=20 * 10**9)))
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=11, received=5, exchange=4))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=_P, received=_R, exchange=_X))
     lines = dict(dipole=dict(value=0.5, width_s=60), exhaustion=dict(value=None, width_s=20))
-    assert seen[0]["lines"] == lines and seen[0]["exchange_ns"] == 4 and rows[1]["lines"] == lines
-    assert rows[1]["exchange"] == 4
+    assert seen[0]["lines"] == lines and seen[0]["exchange_ns"] == _X and rows[1]["lines"] == lines
+    assert rows[1]["exchange"] == _X
     # not the signal's own tick: left out
-    s.engine.last = dict(tick, position=10)
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=11, received=5, exchange=4))
+    s.engine.last = dict(tick, position=_P - 1)
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=_P, received=_R, exchange=_X))
     assert "lines" not in seen[1]
 
 
-# ---- the state the decider is given. Every value below is a stand-in I named: not market data, written nowhere.
+# ---- the state the decider is given. The objects are stand-ins (not market data); a tick's position, times and best
+# prices are the real _TICK, except in the book and MBO-window checks, which are the STAND-IN ones listed below.
 class _Stand:
     """Stands in for an object that holds named values."""
     def __init__(self, **values):
@@ -413,7 +472,10 @@ def _state_session(last, inputs, p=None, feed=None, message=None):
     from types import SimpleNamespace
     s = gate_session(None, [])
     s.engine = SimpleNamespace(last=last, p=p, inputs=inputs)
-    s.last = _stand_last_message() if message is None else message
+    if message is None:  # the session's last message is the tick's own, unless a check says otherwise
+        tick = last if isinstance(last, dict) else {}
+        message = _stand_last_message(tick.get("position", _P), tick.get("received", _R))
+    s.last = message
     if feed is not None:
         s.feed = feed
     return s
@@ -437,10 +499,10 @@ def test_state_gives_every_attribute_by_its_own_name_and_lists_what_it_leaves_ou
     from collections import deque
     flow = _Stand(width=60, trades=deque([(1, 0, 2, ("sha", 4))]), size=[2, 0], value=0.5)
     inputs = _Stand(dipole=flow, later_added=7, slotted=_Slotted(), blob=b"x", fn=len, bad=float("nan"))
-    tick = dict(position=11, received=5, bid=100, ask=101, quote_facts=[dict(fact="x")], leg=(1, "up"))
+    tick = dict(position=_P, received=_R, bid=_BID, ask=_ASK, quote_facts=[dict(fact="x")], leg=(1, "up"))
     s = _state_session(tick, inputs, p=dict(position=9))
-    state, why = s._state_at(dict(position=11, received=5))
-    assert why is None and state["known_at_tape_ns"] == 5
+    state, why = s._state_at(dict(position=_P, received=_R))
+    assert why is None and state["known_at_tape_ns"] == _R
     got = state["inputs"]
     assert got["strategy_inputs"]["dipole"] == dict(width=60, trades=[[1, 0, 2, ["sha", 4]]], size=[2, 0], value=0.5)
     assert got["strategy_inputs"]["later_added"] == 7 and got["strategy_inputs"]["slotted"] == dict(alpha=3, beta="b")
@@ -453,17 +515,17 @@ def test_state_gives_every_attribute_by_its_own_name_and_lists_what_it_leaves_ou
 
 def test_state_is_left_out_when_the_tick_is_not_the_signals_own_and_never_raises():
     inputs = _Stand(a=1)
-    tick = dict(position=11, received=5)
-    assert _state_session(tick, inputs)._state_at(dict(position=12, received=5))[0] is None
-    assert _state_session(None, inputs)._state_at(dict(position=11, received=5))[0] is None
-    state, why = _state_session(tick, _Raises())._state_at(dict(position=11, received=5))
+    tick = dict(position=_P, received=_R)
+    assert _state_session(tick, inputs)._state_at(dict(position=_P + 1, received=_R))[0] is None
+    assert _state_session(None, inputs)._state_at(dict(position=_P, received=_R))[0] is None
+    state, why = _state_session(tick, _Raises())._state_at(dict(position=_P, received=_R))
     assert why is None and state["inputs"]["strategy_inputs"] == {}  # a property is a class attribute, not walked
     unset = _Slotted.__new__(_Slotted)  # its slots are never set: reading each raises AttributeError
-    state, why = _state_session(tick, _Stand(a=1, unset=unset))._state_at(dict(position=11, received=5))
+    state, why = _state_session(tick, _Stand(a=1, unset=unset))._state_at(dict(position=_P, received=_R))
     assert why is None and state["inputs"]["strategy_inputs"]["a"] == 1
     assert {x["name"] for x in state["left_out"]} >= {"strategy_inputs.unset.alpha", "strategy_inputs.unset.beta"}
     inputs = _Stand(a=1)
-    state, why = _state_session(dict(position=11), inputs)._state_at(dict(position=11, received=5))
+    state, why = _state_session(dict(position=_P), inputs)._state_at(dict(position=_P, received=_R))
     assert state is None and "KeyError" in why
 
 
@@ -522,27 +584,27 @@ def test_the_gate_puts_state_in_the_question_and_only_its_counts_in_the_row():
 
     s = gate_session(Records(), rows)
     from types import SimpleNamespace
-    s.engine = SimpleNamespace(last=dict(position=11, received=5, exchange=4), p=None, open={},
+    s.engine = SimpleNamespace(last=dict(position=_P, received=_R, exchange=_X), p=None, open={},
                                inputs=_Stand(dipole=_Stand(width=60 * 10**9), exhaustion=_Stand(width=20 * 10**9)))
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=11, received=5, exchange=4))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=_P, received=_R, exchange=_X))
     row = rows[1]
     assert "state" in seen[0] and "state" not in row and row["state_sha256"] and row["inputs_named"] >= 1
     assert row["book_levels_bid"] is None and row["book_levels_ask"] is None
-    s.engine.last = dict(position=10, received=5)
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=11, received=5, exchange=4))
+    s.engine.last = dict(position=_P - 1, received=_R)
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=_P, received=_R, exchange=_X))
     assert "state" not in seen[1]
 
 
 # ---- the rules' own state and the paper state. Every object below is a stand-in I named; none is market data.
 def test_state_has_the_rules_working_state_and_the_paper_state_by_their_own_names():
     from types import SimpleNamespace
-    s = _state_session(dict(position=11, received=5), _Stand(a=1))
+    s = _state_session(dict(position=_P, received=_R), _Stand(a=1))
     s.engine = SimpleNamespace(last=s.engine.last, p=None, inputs=_Stand(a=1), cl=_Stand(armed=[1, 2]),
                                unsided_print_rules=_Stand(count=3), open={"t1": dict(rule="CL01")}, unmonitored={},
                                managers={}, responses=_Stand(pending={}), ended=False, run_id="r")
     s.rules = {"CL02": {}, "CL01": {}}
     s.answers_off, s.answers_unordered = {"CL01"}, {"t9"}
-    state, why = s._state_at(dict(position=11, received=5))
+    state, why = s._state_at(dict(position=_P, received=_R))
     assert why is None
     r = state["rules"]
     assert r["cl"] == dict(armed=[1, 2]) and r["unsided_print_rules"] == dict(count=3)
@@ -556,7 +618,7 @@ def test_state_has_the_rules_working_state_and_the_paper_state_by_their_own_name
     venue = _Stand(inventory={"t1": 2}, cash={"t1": -50}, peak={"t1": 7}, exit_attempts={}, holding={"t1"},
                    active_orders={"t1": {"o1"}}, orders={"o1": (order, "t1", "open", None)})
     s.execution = _Stand(give_back=None, also_before_profit=False, venues={"CL01": venue})
-    state, _ = s._state_at(dict(position=11, received=5))
+    state, _ = s._state_at(dict(position=_P, received=_R))
     v = state["paper"]["venues"]["CL01"]
     assert v["inventory"] == {"t1": 2} and v["cash"] == {"t1": -50} and v["holding"] == ["t1"] and v["peak"] == {"t1": 7}
     assert state["paper"]["give_back_fraction"] is None and state["paper"]["also_before_profit"] is False
@@ -667,39 +729,43 @@ def test_the_book_must_be_the_session_readers_book_at_the_signals_own_message():
 
 
 def test_conditions_hold_each_named_item_and_no_label():
+    """A real tick (signal 11 of the kept run) and the run's own instrument definition; see _TICK, kept_instrument."""
     from types import SimpleNamespace
     from root.calendar import trade_day_bounds
     from datetime import date
-    opens, halts = trade_day_bounds(date(2023, 10, 2))  # a calendar fact, not market data
+    from paper_platform.market import replay_market
+    opens, halts = trade_day_bounds(date(2023, 10, 2))  # a calendar fact
     start, end = opens + 20 * 3600 * 10**9, opens + 20 * 3600 * 10**9 + 120 * 10**9
-    tick = dict(position=11, received=opens - 5, exchange=opens - 7, settlement=False)  # before the open: negative
+    tick = dict(position=_P, received=_R, exchange=_X, settlement=False)
     inputs = _Stand(a=1, start=start, end=end, end_of_day=halts)
     s = _state_session(tick, inputs)
-    s.trade_day, s.paced_from_ns = "2023-10-02", opens - 100
-    s.market = dict(price_scale=10**9, price_unit="USD/MMBtu", contract_size=10000, contract_unit="MMBtu")
-    plan = dict(databento_instrument_id=1, instrument=dict(raw_symbol="STAND", price_increment="0.001", multiplier="10000",
-                maker_fee="0", taker_fee="0", margin_init="0", margin_maint="0", expiration_ns=halts + 10))
-    s.initial = dict(execution_plan=plan)
+    s.trade_day, s.paced_from_ns = "2023-10-02", opens
+    market = replay_market("nymex-ng")  # the platform's own market file
+    s.market = dict(price_scale=market["price_scale"], price_unit=market["price_unit"],
+                    contract_size=market["contract_size"], contract_unit=market["contract_unit"])
+    instrument = kept_instrument()
+    s.initial = dict(execution_plan=dict(databento_instrument_id=1, instrument=instrument))
     s._mbo_counts = dict(stepped=4, in_trade_day=0)
-    state, why = s._state_at(dict(position=11, received=opens - 5))
+    state, why = s._state_at(dict(position=_P, received=_R))
     c = state["conditions"]
     cal = c["calendar"]
     assert why is None and cal["weekday"] == "Monday" and cal["trade_day"] == "2023-10-02"
-    assert cal["since_open_ns"] == dict(exchange=-7, received=-5)  # negative stays negative
-    assert cal["until_settle_start_ns"]["received"] == start - (opens - 5) and cal["until_halt_ns"]["exchange"] == halts - opens + 7
-    assert cal["in_settlement_window"] is False and cal["since_paced_start_ns"] == dict(received=95)
+    assert cal["since_open_ns"] == dict(exchange=_X - opens, received=_R - opens)
+    assert cal["until_settle_start_ns"]["received"] == start - _R and cal["until_halt_ns"]["exchange"] == halts - _X
+    assert cal["in_settlement_window"] is False and cal["since_paced_start_ns"] == dict(received=_R - opens)
     assert cal["open_ns"] == opens and cal["halt_ns"] == halts and cal["settle_end_ns"] == end
     assert c["counts"] == dict(stepped=4, in_trade_day=0)
     ins = c["instrument"]
-    assert ins["raw_symbol"] == "STAND" and ins["price_increment_in_tape_units"] == 1_000_000
-    assert ins["until_expiration_ns"] == dict(exchange=halts + 10 - (opens - 7), received=halts + 10 - (opens - 5))
+    assert ins["raw_symbol"] == "NGX3" and ins["price_increment_in_tape_units"] == 1_000_000
+    expiry = instrument["expiration_ns"]
+    assert ins["until_expiration_ns"] == dict(exchange=expiry - _X, received=expiry - _R)
     assert not {"maker_fee", "taker_fee", "margin_init", "margin_maint"} & set(ins)
     assert c["units"]["price_scale"] == 10**9 and c["market"]["price_unit"] == "USD/MMBtu"
     assert not any("mid" in k or "regime" in k or "label" in k for k in c)
     # a run with no plan and no counters: nulls, named, no raise
     s.initial = dict(execution_plan=None)
     s._mbo_counts = None
-    state, why = s._state_at(dict(position=11, received=opens - 5))
+    state, why = s._state_at(dict(position=_P, received=_R))
     assert why is None and state["conditions"]["instrument"] is None and state["conditions"]["counts"] is None
     assert any(x["name"] == "conditions.instrument" for x in state["left_out"])
 
@@ -716,12 +782,12 @@ def test_the_row_counts_the_layers_and_the_whole_question_round_trips_through_th
                                   .write_text(json.dumps(dict(action="skip", by="x", asked_at_sequence=question["sequence"])))).ask(question)
 
     s = gate_session(Mail(), rows)
-    s.last = _stand_last_message()
-    s.engine = SimpleNamespace(last=dict(position=11, received=5, exchange=4, settlement=False), p=None, open={},
+    s.last = _stand_last_message(_P, _R)
+    s.engine = SimpleNamespace(last=dict(position=_P, received=_R, exchange=_X, settlement=False), p=None, open={},
                                inputs=_Stand(dipole=_Stand(width=60 * 10**9), exhaustion=_Stand(width=20 * 10**9)))
-    s._mbo = [dict(position_on_tape=11, raw=dict(ts_recv=5, action="T"), period="stand-in", in_session=True)]
+    s._mbo = [dict(position_on_tape=_P, raw=dict(ts_recv=_R, action="T"), period="stand-in", in_session=True)]
     s.decider_mbo_window_s, s.decider_mbo_window_ns = 60, 60 * 10**9
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=11, received=5, exchange=4))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t1", position=_P, received=_R, exchange=_X))
     row = rows[1]
     assert row["mbo_window_messages"] == 1 and row["rules_named"] >= 1 and row["conditions_named"] >= 1
     assert "state" not in row and "mbo_window" not in row
@@ -730,11 +796,55 @@ def test_the_row_counts_the_layers_and_the_whole_question_round_trips_through_th
     assert not list(tmp_path.glob("q-*/*.part"))
     # a state that cannot be written as plain JSON is dropped and named; the run goes on
     s._state_at = lambda e: (dict(book=None, inputs=dict(strategy_inputs={}, tick={}), bad=float("nan")), None)
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=11, received=5, exchange=4))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t2", position=_P, received=_R, exchange=_X))
     assert "state" not in seen[1] and "JSON" in rows[-2]["state_left_out"]
 
 
-def test_the_market_series_writers_with_stand_in_messages(tmp_path):
+def test_quote_lines_of_real_ticks_carry_the_rows_own_times_reference_and_best_prices():
+    for sequence in (40, 50):  # two real signals of the kept run with different best prices (2932/2957, 2933/2957)
+        row = kept_signal(sequence)
+        message = dict(source_sha256=row["reference"][0], record_index=row["reference"][1], period="trade day",
+                       best_bid=row["bid"], best_ask=row["ask"], raw=dict(ts_recv=row["received"], ts_event=row["exchange"]))
+        from paper_platform.trial import quote_line
+        assert quote_line(message) == dict(tape_received_ns=row["received"], exchange_ns=row["exchange"],
+                                           reference=row["reference"], bid=row["bid"], ask=row["ask"])
+
+
+# ---- CHANGED CASES (the one separated section): a real row with exactly the named thing changed.
+def test_a_tick_before_the_open_keeps_negative_signed_times():
+    from root.calendar import trade_day_bounds
+    from datetime import date
+    opens, halts = trade_day_bounds(date(2023, 10, 2))
+    # change: the real tick's received and exchange are replaced by 5 and 7 nanoseconds before the trade day's open
+    # (the real record holds no tick before the open); position, settlement and everything else as the real tick.
+    tick = dict(position=_P, received=opens - 5, exchange=opens - 7, settlement=False)
+    s = _state_session(tick, _Stand(a=1, start=opens + 1, end=opens + 2, end_of_day=halts))
+    s.trade_day, s.paced_from_ns = "2023-10-02", None
+    s.market = dict(price_scale=10**9, price_unit="USD/MMBtu", contract_size=10000, contract_unit="MMBtu")
+    instrument = kept_instrument()
+    s.initial = dict(execution_plan=dict(databento_instrument_id=1, instrument=instrument))
+    state, why = s._state_at(dict(position=_P, received=opens - 5))
+    cal = state["conditions"]["calendar"]
+    assert why is None and cal["since_open_ns"] == dict(exchange=-7, received=-5)  # negative stays negative
+    assert state["conditions"]["instrument"]["until_expiration_ns"] == dict(
+        exchange=instrument["expiration_ns"] - (opens - 7), received=instrument["expiration_ns"] - (opens - 5))
+
+
+# ---- STAND-IN: the checks below still hold made-up market inputs, because no kept record holds the kind of row they
+# need and the tape is not opened (Greg's hold). Each is listed with the real row it would need:
+#  test_state_book_reads_both_sides_best_outward_with_queues_from_a_stand_in_book, ..._is_left_out_with_both_pairs_...,
+#  test_the_book_must_be_the_session_readers_book_at_the_signals_own_message: a whole MBO book (every price level on both
+#  sides, each resting order with its size and its place in the queue) at one tape position, with that position's
+#  best bid and ask.
+#  test_the_window_keeps_only_what_is_inside_it_and_ends_with_the_signals_own_message, test_with_no_decider_the_window_...,
+#  the row-count check's one window message: raw MBO messages of the tape (ts_recv, ts_event, action, side, price,
+#  size, order id, sequence, source file sha256, record index) for a stretch of consecutive records.
+#  test_the_market_series_writers_with_stand_in_messages, test_a_failing_series_write_stops_the_series_not_the_trial:
+#  the same raw messages, with trade prints (action T: price, size, aggressor side) among them.
+#  the venue and engine objects (_Stand, SimpleNamespace) are not market data: they stand for the platform's own state.
+
+
+def test_the_market_series_writers_with_stand_in_messages(tmp_path):  # STAND-IN: see above
     from paper_platform.trial import MarketSeries, print_line, quote_line
 
     def stand(received, bid, ask, action="A", side="N", price=0, size=0, period="trade day"):  # a stand-in message
@@ -788,17 +898,17 @@ def test_a_failing_series_write_stops_the_series_not_the_trial(tmp_path):
 # ---- fixes of the third review: nothing the run holds is left unnamed; the state's hash; counts; building time.
 def test_an_attribute_the_code_has_never_heard_of_is_in_state_or_in_left_out():
     from types import SimpleNamespace
-    s = _state_session(dict(position=11, received=5), _Stand(a=1))
+    s = _state_session(dict(position=_P, received=_R), _Stand(a=1))
     s.engine = SimpleNamespace(last=s.engine.last, p=None, inputs=_Stand(a=1), cl=_Stand(), rules={"CL01": {"id": 1}},
                                cx=[{"id": "CX1"}], brand_new=dict(x=1), brand_new_blob=b"x", brand_new_obj=len)
     venue = _Stand(inventory={}, cash={}, peak={}, exit_attempts={}, holding=set(), active_orders={"t1": {"o1"}},
                    orders={"o1": (_Stand(), "t1", "open", None), "o0": (_Stand(), "t0", "close", "reason")},
-                   book_quote=dict(bid=1), reference=["sha", 3], received=5, known_received_ns=5, venue_new=[1, 2],
+                   book_quote=dict(bid=1), reference=["sha", 3], received=_R, known_received_ns=5, venue_new=[1, 2],
                    venue_new_blob=b"y", clock=_Stand(), instrument=_Stand())
     s.execution = _Stand(give_back=None, also_before_profit=False, venues={"CL01": venue}, policies={"CL01": {"legs": 1}},
                          followers={"CL01": []}, exec_new=7, exec_new_blob=b"z", instrument=_Stand())
     s.rules = {"CL01": {}}
-    state, why = s._state_at(dict(position=11, received=5))
+    state, why = s._state_at(dict(position=_P, received=_R))
     assert why is None
     r = state["rules"]
     assert r["rules"] == {"CL01": {"id": 1}} and r["cx"] == [{"id": "CX1"}] and r["brand_new"] == dict(x=1)
@@ -810,7 +920,7 @@ def test_an_attribute_the_code_has_never_heard_of_is_in_state_or_in_left_out():
     assert p["exec_new"] == 7 and p["policies"] == {"CL01": {"legs": 1}} and p["followers"] == {"CL01": []}
     v = p["venues"]["CL01"]
     assert v["venue_new"] == [1, 2] and v["book_quote"] == dict(bid=1) and v["reference"] == ["sha", 3]
-    assert v["received"] == 5 and v["known_received_ns"] == 5
+    assert v["received"] == _R and v["known_received_ns"] == 5
     assert set(v["orders"]) == {"o0", "o1"} and v["orders"]["o0"]["active"] is False and v["orders"]["o0"]["action"] == "close"
     assert v["orders"]["o0"]["administrative_reason"] == "reason" and v["orders"]["o1"]["active"] is True
     # every attribute the stand-ins hold is written or named
@@ -827,15 +937,19 @@ def test_the_instrument_definition_dated_after_the_tick_is_left_out_and_named():
     from root.calendar import trade_day_bounds
     from datetime import date
     opens, halts = trade_day_bounds(date(2023, 10, 2))
-    tick = dict(position=11, received=opens + 5, exchange=opens + 4, settlement=False)
+    tick = dict(position=_P, received=_R, exchange=_X, settlement=False)  # the real tick of signal 11
     s = _state_session(tick, _Stand(a=1, start=1, end=2, end_of_day=3))
     s.trade_day, s.paced_from_ns = "2023-10-02", None
     s.market = dict(price_scale=10**9, price_unit="u", contract_size=1, contract_unit="c")
-    base = dict(raw_symbol="STAND", price_increment="0.001", maker_fee="0", taker_fee="0", margin_init="0", margin_maint="0")
-    for stamped, expect_in in ((dict(ts_event=opens + 4, ts_init=opens), True), (dict(ts_event=opens + 5), False),
-                               (dict(ts_event=opens, ts_init=opens + 9), False)):
-        s.initial = dict(execution_plan=dict(databento_instrument_id=1, instrument=dict(base, **stamped)))
-        state, _ = s._state_at(dict(position=11, received=opens + 5))
+    real = kept_instrument()
+    assert real["ts_event"] <= _X and real["ts_init"] <= _X  # the real definition is dated before the tick: it is given
+    # CHANGED CASES: the real definition with only its two stamps changed, the real record holding none dated after.
+    for stamped, expect_in in (
+            (dict(), True),
+            (dict(ts_event=_X + 1), False),  # change: ts_event one nanosecond after the tick's exchange time
+            (dict(ts_event=opens, ts_init=_X + 9), False)):  # change: ts_event = the open, ts_init 9 ns after the tick
+        s.initial = dict(execution_plan=dict(databento_instrument_id=1, instrument=dict(real, **stamped)))
+        state, _ = s._state_at(dict(position=_P, received=_R))
         got = state["conditions"].get("instrument")
         assert (got is not None) == expect_in
         if not expect_in:
@@ -858,11 +972,11 @@ def test_the_state_hash_ignores_the_wall_clock_fields_and_names_them():
         s = gate_session(SimpleNamespace(ask=lambda q: dict(action="skip", by="x", asked_at_sequence=q["sequence"])), rows)
         s._state_at = lambda e, wall=wall: (dict(book=None, inputs=dict(strategy_inputs={}, tick={}), hash_excludes=list(
             WALL_CLOCK_FIELDS), mbo_window=dict(count=1, messages=[dict(received_by_replay_ns=wall)])), None)
-        s.record(dict(action="open", rule="CL01", side="buy", trade_id="t", position=11, received=5, exchange=4))
+        s.record(dict(action="open", rule="CL01", side="buy", trade_id="t", position=_P, received=_R, exchange=_X))
         shas.append(rows[1]["state_sha256"])
     assert shas[0] == shas[1]
-    assert "hash_excludes" in _state_session(dict(position=11, received=5), _Stand(a=1))._state_at(
-        dict(position=11, received=5))[0]
+    assert "hash_excludes" in _state_session(dict(position=_P, received=_R), _Stand(a=1))._state_at(
+        dict(position=_P, received=_R))[0]
 
 
 def test_the_time_spent_building_the_question_is_taken_out_of_the_runs_clock_too():
@@ -876,7 +990,7 @@ def test_the_time_spent_building_the_question_is_taken_out_of_the_runs_clock_too
         return None, "stand-in"
 
     s._state_at = slow
-    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t", position=11, received=5, exchange=4))
+    s.record(dict(action="open", rule="CL01", side="buy", trade_id="t", position=_P, received=_R, exchange=_X))
     assert s.waited_ns >= 50_000_000 and rows[2]["latency_ns"] < s.waited_ns
 
 
