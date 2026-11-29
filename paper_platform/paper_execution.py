@@ -291,6 +291,47 @@ class PaperExecution:
                 venue.engine.process_trade_tick(trade)
         if self.give_back is not None:
             self.exit_on_give_back(msg, reference, received)
+        elif self.decider_call:
+            self.ask_hold_calls(msg, reference, received)
+
+    def ask_hold_calls(self, msg, reference, received):
+        """Under exit.decider_call: ask the hold call at this message, for each trade that holds a contract.
+
+        Where the give-back is evaluated, on the same message's own book. A trade with an order working is not
+        asked. The question holds what the platform knows at this message and nothing of the trade's profit: the
+        rule, the trade id, long or short, the contracts held, the message's received time and reference, the best
+        bid and the best offer. The hook answers {"action": "stay"} (nothing is sent) or {"action": "close",
+        "reason": text} with, optionally, "read": what the call read. A close sends the give-back's own order: it
+        crosses for the contracts held at this message's time, journaled with exit_policy "decider call". With no
+        hook set nothing is asked and nothing is closed.
+        """
+        if self.hold_hook is None:
+            return
+        for rule, venue in self.venues.items():
+            for key in sorted(venue.holding):
+                held = venue.inventory[key]
+                quote = msg["best_bid"] if held > 0 else msg["best_ask"]
+                if not held or quote is None or venue.active_orders.get(key):
+                    continue
+                question = dict(rule=rule, trade_id=key, side="long" if held > 0 else "short", contracts=abs(held),
+                                received=received, reference=list(reference), best_bid=msg["best_bid"],
+                                best_offer=msg["best_ask"])
+                answer = self.hold_hook(question)
+                if not isinstance(answer, dict) or answer.get("action") not in ("stay", "close"):
+                    raise ValueError("the hold call answers {\"action\": \"stay\"} or {\"action\": \"close\", "
+                                     "\"reason\": text}")
+                if answer["action"] == "stay":
+                    continue
+                if not isinstance(answer.get("reason"), str) or not answer["reason"]:
+                    raise ValueError("a close answer of the hold call gives its reason")
+                venue.exit_attempts[key] += 1
+                event = dict(rule=rule, trade_id=key, action="close", received=received, reference=reference,
+                             bid=msg["best_bid"], ask=msg["best_ask"], side="buy" if held > 0 else "sell",
+                             exit_policy="decider call", reason=answer["reason"])
+                if "read" in answer:
+                    event["hold_call_read"] = answer["read"]
+                venue.submit(event, {"style": "cross", "offset_ticks": 0}, abs(held),
+                             f"{self.run}-holdcall-{rule}-{key}-{venue.exit_attempts[key]}")
 
     def exit_on_give_back(self, msg, reference, received):
         """Close a paper trade once its open profit has fallen back by the plan's fraction of its highest.

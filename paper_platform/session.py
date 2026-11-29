@@ -208,6 +208,9 @@ class Session:
         started=None, execution_plan=None, captured=None, plan_source=None, capture_connection=None,
         replay_capture=False, capture_commit=None, replay_receipt=None, paced_from_ns=None,
         answers=None, answer_close=False, decider=None, decider_mbo_window_s=None, go=None,
+        # hold_call: a function the session's owner gives, asked inside the step under a plan whose exit is
+        # decider_call (paper_execution.ask_hold_calls). None = no call is asked and no trade is closed by it.
+        hold_call=None,
         # source: an object with `.messages()` (one message dict at a time, as HistoricalFeed makes them) and `.sources`
         # (the list the journal's start row names as the inputs). None = the tape's feed, as before.
         # no_clock_stop: True lifts the 5.75-hour wall-clock stop for a run whose tape is not on the wall clock.
@@ -266,6 +269,12 @@ class Session:
         if execution_plan is not None:
             from .paper_execution import PaperExecution
             self.execution = PaperExecution(execution_plan, self.rules, self.write, run=self.run)
+            if hold_call is not None:
+                if not self.execution.decider_call:
+                    raise ValueError("a hold call is asked only under a plan whose exit is decider_call")
+                self.execution.hold_hook = self._timed_hold_call(hold_call)
+        elif hold_call is not None:
+            raise ValueError("a hold call needs an execution plan whose exit is decider_call")
         self.rule_commits = {
             key: git(code, "log", "-1", "--format=%H", self.revision, "--", f"paper_platform/rules/{key}.json")
             for key in self.rules
@@ -367,6 +376,12 @@ class Session:
             self.initial["constants"]["clock_stop_lifted"] = True
         if go is not None:
             self.initial["go"] = dict(go)  # go_id, sha256 of the go file, the file: in start.json and the receipt
+        if self.execution is not None and self.execution.decider_call:
+            # Named only under that exit: a start row of any other plan is the start row of before.
+            self.initial["hold_call"] = dict(
+                on=hold_call is not None,
+                note=("the hold call is asked inside the step for each trade that holds a contract" if hold_call is not None
+                      else "no hook was set: no call is asked and no trade is closed by one"))
         if answers is not None or decider is not None:
             self.initial["answers"] = dict(on=True, decider=decider is not None,
                                            decider_mbo_window_s=self.decider_mbo_window_s)
@@ -426,6 +441,16 @@ class Session:
                 break
             tag = order_id if instruction["rule"] == e["rule"] else f"{order_id}-{instruction['rule']}"
             self.execution.submit(instruction, tag)
+
+    def _timed_hold_call(self, hook):
+        """The owner's hook, its wall time taken out of the run's clock as a decider's is (waited_ns)."""
+        def asked(question):
+            started = time.monotonic_ns()
+            try:
+                return hook(question)
+            finally:
+                self.waited_ns += time.monotonic_ns() - started
+        return asked
 
     def _unordered(self, trade_id):
         # A trade the answers kept from ordering, or a manager's trade (<id>/<manager>) of one.
@@ -983,6 +1008,8 @@ class Session:
         take(out, "give_back_fraction", "paper.give_back_fraction",
              lambda: None if ex.give_back is None else str(ex.give_back))
         take(out, "also_before_profit", "paper.also_before_profit", lambda: getattr(ex, "also_before_profit", None))
+        take(out, "decider_call", "paper.decider_call", lambda: getattr(ex, "decider_call", False))
+        take(out, "hold_hook_set", "paper.hold_hook", lambda: getattr(ex, "hold_hook", None) is not None)
         venues = {}
         for rule, venue in list(ex.venues.items()):
             v = {}
@@ -1015,7 +1042,7 @@ class Session:
                                "trader", "strategy", "account"), v, where, left_out, self_named)
             venues[rule] = v
         out["venues"] = venues
-        _walk_rest(ex, ("venues", "give_back", "also_before_profit"), out, "paper", left_out,
+        _walk_rest(ex, ("venues", "give_back", "also_before_profit", "decider_call", "hold_hook"), out, "paper", left_out,
                    dict(instrument="the Nautilus instrument object, which holds the fee and margin terms (cut: no trade "
                                    "cost enters any output); the plan's definition is conditions.instrument"))
         return out

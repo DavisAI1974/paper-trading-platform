@@ -86,3 +86,102 @@ def test_under_a_plan_with_no_such_exit_a_rules_close_sends_an_order_again():
     ex = _make(_PLANS / "ngx3-12be6ea6e40347def5f574b1c2f36093bba99200.json")
     got = list(ex.instructions(_close()))
     assert got[0] == _close() and len(got) > 1  # the rule's own order, then its followers' as before
+
+
+# ---- P2: the hold call asked inside the step (paper_execution.ask_hold_calls).
+# The tick's identity and its best bid and best offer are a real kept tick (signal 11 of paper run 036ed..., read by
+# test_answers from markets-data). STAND-IN, named: the message wrapper around them (the keys market() reads), the
+# one resting bid that gives the cross something to take, and the trade's position (set as a fill would set it).
+from paper_platform.test_answers import _ASK, _BID, _R, _REF  # noqa: E402
+
+
+def _message(received, action, order_change, reference_index):
+    return dict(period="trade day", cursor=reference_index, source_sha256=_REF[0], record_index=reference_index,
+                best_bid=_BID, best_ask=_ASK, order_change=order_change,
+                raw=dict(instrument_id=150611, ts_event=received - 1, ts_recv=received, action=action, side="B",
+                         size=5, price=_BID, order_id=7, flags=128, sequence=reference_index))
+
+
+def _held(plan=_CALL, hook=None, long=True):
+    if _BID is None:
+        pytest.skip("the kept tick is not in markets-data")
+    rows = []
+    ex = PaperExecution(json.loads(plan.read_text()), catalogue(), lambda kind, **f: rows.append((kind, f)), run="r")
+    ex.hold_hook = hook
+    # a resting bid of 5 on the real best bid, then the trade's position as its fill left it (stand-in)
+    ex.market(_message(_R, "A", dict(old=None, new=(_BID, 5, "B", 0)), 1))
+    venue = ex.venues["CL01"]
+    venue.inventory["t1"] = 1 if long else -1
+    venue.cash["t1"] = -_ASK if long else _BID
+    venue.holding.add("t1")
+    return ex, venue, rows
+
+
+def _next(ex, at=None):
+    same = dict(old=(_BID, 5, "B", 0), new=(_BID, 5, "B", 0))
+    ex.market(_message(_R + 1000 if at is None else at, "M", same, 2))
+
+
+def test_no_hook_set_no_call_and_no_close():
+    ex, venue, rows = _held(hook=None)
+    n = len(rows)
+    _next(ex)
+    assert len(rows) == n and venue.inventory["t1"] == 1
+
+
+def test_a_stay_answer_sends_nothing_and_the_question_holds_only_what_the_platform_knows():
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or dict(action="stay"))
+    n = len(rows)
+    _next(ex)
+    assert len(rows) == n and venue.inventory["t1"] == 1
+    assert asked == [dict(rule="CL01", trade_id="t1", side="long", contracts=1, received=_R + 1000,
+                          reference=[_REF[0], 2], best_bid=_BID, best_offer=_ASK)]
+
+
+def test_a_close_answer_crosses_for_the_contracts_held_at_that_messages_time_and_book():
+    ex, venue, rows = _held(hook=lambda q: dict(action="close", reason="a stand-in reason", read=["col"]))
+    n = len(rows)
+    _next(ex)
+    new = rows[n:]
+    order = [f for k, f in new if k == "paper order"]
+    assert len(order) == 1
+    o = order[0]
+    assert o["exit_policy"] == "decider call" and o["reason"] == "a stand-in reason" and o["hold_call_read"] == ["col"]
+    assert o["action"] == "close" and o["order_side"] == "sell" and o["quantity"] == 1 and o["placement"] == "cross"
+    assert o["received"] == _R + 1000 and o["reference"] == (_REF[0], 2) and o["order_id"].startswith("r-holdcall-CL01-t1-")
+    fills = [f for k, f in new if k == "fill"]
+    assert len(fills) == 1 and fills[0]["fill_price"] == _BID and fills[0]["quantity"] == 1
+    assert fills[0]["received"] == _R + 1000 and venue.inventory["t1"] == 0 and "t1" not in venue.holding
+
+
+def test_a_short_is_asked_with_the_offer_side_and_a_trade_with_an_order_working_is_not_asked():
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or dict(action="stay"), long=False)
+    _next(ex)
+    assert asked[0]["side"] == "short" and asked[0]["contracts"] == 1
+    venue.active_orders["t1"] = {"working"}
+    _next(ex)
+    assert len(asked) == 1
+
+
+def test_a_malformed_answer_is_refused():
+    for bad in (None, dict(action="close"), dict(action="buy"), dict(action="close", reason="")):
+        ex, venue, rows = _held(hook=lambda q, bad=bad: bad)
+        with pytest.raises(ValueError):
+            _next(ex)
+
+
+def test_under_the_giveback_plan_the_hook_is_never_asked():
+    asked = []
+    ex, venue, rows = _held(plan=_GIVEBACK, hook=lambda q: asked.append(q) or dict(action="close", reason="x"))
+    _next(ex)
+    assert asked == []
+
+
+def test_the_waiting_in_the_hook_is_counted_as_the_deciders_waiting_is():
+    from paper_platform.session import Session
+    s = object.__new__(Session)
+    s.waited_ns = 0
+    got = s._timed_hold_call(lambda q: dict(action="stay", q=q))({"a": 1})
+    assert got == dict(action="stay", q={"a": 1}) and s.waited_ns > 0
