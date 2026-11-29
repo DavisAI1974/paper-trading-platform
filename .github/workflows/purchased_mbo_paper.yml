@@ -2,6 +2,15 @@ name: Purchased NG MBO paper replay
 on:
   workflow_dispatch:
     inputs:
+      go_file:
+        description: The go file, as a path inside the markets-data checkout (purchased-inputs, at data_ref), under paper-trading/ (for example paper-trading/go/go-NAME.json)
+        type: string
+        required: true
+      data_ref:
+        description: The markets-data commit or ref the run's checkout (purchased-inputs) is at. It must hold the tape and the go file
+        type: string
+        required: false
+        default: 46199c5f4af03fde341535a7aff6a0396300cc73
       greg_go:
         description: Start this paper session
         type: boolean
@@ -57,6 +66,14 @@ jobs:
     env:
       PLATFORM_ROOT: ${{ github.workspace }}
     steps:
+      - name: Check the go file input
+        env:
+          GO_FILE: ${{ inputs.go_file }}
+        run: |
+          if [[ -z "$GO_FILE" || "$GO_FILE" != paper-trading/* || "$GO_FILE" == *..* || "$GO_FILE" == /* ]]; then
+            echo "The go_file input must name a go file under paper-trading/ in the markets-data checkout; it is empty or outside it." >&2
+            exit 1
+          fi
       - name: Start the 5.75-hour run clock
         run: python3 -c 'import time; print(f"PAPER_RUN_STARTED_NS={time.monotonic_ns()}")' >> "$GITHUB_ENV"
       - name: Read the selected platform commit
@@ -69,11 +86,19 @@ jobs:
       - uses: ./.github/actions/markets-data
         with:
           path: purchased-inputs
-          ref: 46199c5f4af03fde341535a7aff6a0396300cc73
+          ref: ${{ inputs.data_ref }}
           paths: |
             data/nymex_mbo/ng_v0_oct2023
             paper-trading
           deploy-key: ${{ secrets.MARKETS_DATA_DEPLOY_KEY }}
+      - name: Check the go file is in the checkout
+        env:
+          GO_FILE: ${{ inputs.go_file }}
+        run: |
+          if [[ ! -f "$GITHUB_WORKSPACE/purchased-inputs/$GO_FILE" ]]; then
+            echo "The go file $GO_FILE is not in the markets-data checkout at ${{ inputs.data_ref }}; commit it there first." >&2
+            exit 1
+          fi
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.13'
@@ -134,6 +159,7 @@ jobs:
           MESSAGE_BUDGET: ${{ inputs.message_budget }}
           EVENT_BUDGET: ${{ inputs.event_budget }}
           PHONE_PAGE: ${{ inputs.phone_page }}
+          GO_FILE: ${{ inputs.go_file }}
           STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
           MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
           # The phone page's address is not a secret. The variable, when set, takes its place.
@@ -166,4 +192,4 @@ jobs:
               plan_args+=(--stop-after-minutes "$STOP_AFTER_MINUTES")
             fi
           fi
-          exec python -B -m paper_platform.run "${capture_args[@]}" "${plan_args[@]}" --greg-go --data "$GITHUB_WORKSPACE/purchased-inputs" --market "$MARKET" --trade-day "$TRADE_DAY" --message-budget "$MESSAGE_BUDGET" --event-budget "$EVENT_BUDGET"
+          exec python -B -m paper_platform.run "${capture_args[@]}" "${plan_args[@]}" --greg-go --go "$GITHUB_WORKSPACE/purchased-inputs/$GO_FILE" --data "$GITHUB_WORKSPACE/purchased-inputs" --market "$MARKET" --trade-day "$TRADE_DAY" --message-budget "$MESSAGE_BUDGET" --event-budget "$EVENT_BUDGET"
