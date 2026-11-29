@@ -207,7 +207,7 @@ class Session:
         self, data_root, trade_day, *, message_budget, output_budget, market_key="nymex-ng", on_event=None,
         started=None, execution_plan=None, captured=None, plan_source=None, capture_connection=None,
         replay_capture=False, capture_commit=None, replay_receipt=None, paced_from_ns=None,
-        answers=None, answer_close=False, decider=None, decider_mbo_window_s=None,  # answer_close is accepted and ignored: closing by answer is not built
+        answers=None, answer_close=False, decider=None, decider_mbo_window_s=None, go=None,  # answer_close is accepted and ignored: closing by answer is not built
     ):
         # A decider (answers.py) is asked at each opening signal of a rule the plan trades; None = no gate.
         self.decider = decider
@@ -350,6 +350,8 @@ class Session:
                 paced_from_tape_ns=paced_from_ns,
             ),
         )
+        if go is not None:
+            self.initial["go"] = dict(go)  # go_id, sha256 of the go file, the file: in start.json and the receipt
         if answers is not None or decider is not None:
             self.initial["answers"] = dict(on=True, decider=decider is not None,
                                            decider_mbo_window_s=self.decider_mbo_window_s)

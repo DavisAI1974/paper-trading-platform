@@ -43,7 +43,7 @@ import tempfile
 
 from root.calendar import clock_days_needed, trade_day_bounds
 
-from .answers import MailboxDecider, TimedAnswers
+from .answers import GoRefused, MailboxDecider, TimedAnswers, read_go
 from .market import replay_market
 from .session import Session, digest
 
@@ -268,6 +268,9 @@ def main():
     parser.add_argument("--decider-timeout-s", type=float, default=600)
     parser.add_argument("--decider-mbo-window-s", type=float,
                         help="seconds of raw MBO messages the decider's question carries (default: the dipole line's width)")
+    parser.add_argument("--go", type=Path,
+                        help="the go file (written by the main session on Greg's word): without one that names this "
+                             "trial the tape is not opened")
     parser.add_argument("--keep", type=Path, help="a folder to keep the journal, the receipt and the trade lines in")
     parser.add_argument("--keep-market", action="store_true",
                         help="with --keep: also keep the market's own quotes and prints for the stretch (quotes.jsonl, "
@@ -281,6 +284,12 @@ def main():
         parser.error("the decider's timeout is a positive number of seconds")
     if args.decider_mbo_window_s is not None and (args.decider_mbo_window_s <= 0 or not args.decider_mailbox):
         parser.error("--decider-mbo-window-s is a positive number of seconds and needs --decider-mailbox")
+    try:  # before the tape, the plan, the answers or the mailbox is opened
+        go = read_go(args.go, "paper_platform.trial", dict(
+            trade_day=args.trade_day.isoformat(), answers=bool(args.answers or args.decider_mailbox),
+            stretch=dict(market=args.market, from_minute=args.from_minute, minutes=args.minutes)))
+    except GoRefused as error:
+        parser.error(str(error))
     if args.decider_mailbox:
         used = mailbox_used(args.decider_mailbox)
         if used:
@@ -306,7 +315,7 @@ def main():
                           answers=TimedAnswers(args.answers) if args.answers else None,
                           decider=MailboxDecider(args.decider_mailbox, args.decider_timeout_s)
                           if args.decider_mailbox else None,
-                          decider_mbo_window_s=args.decider_mbo_window_s)
+                          decider_mbo_window_s=args.decider_mbo_window_s, go=go)
         series = series_failure = None
         if args.keep_market:
             kept = args.keep.resolve() / session.run

@@ -65,6 +65,11 @@ The live workflow binds the paper runner to the connection opened by its own rec
 
 For a feed failure the runner cancels resting paper orders, retains any filled contracts still held, and records that liquidation was unavailable. Normal budget and clock stops retain their administrative liquidation path. The terminal journal event and receipt distinguish the recorder’s last durable MBO position from the runner’s last processed input. The Render dashboard shows both when available, including when viewing a single strategy or restoring a completed journal. Pushover stop notices carry the two positions when the runner receives the recorder’s terminal record.
 
+## The go: no tape without one
+
+`paper_platform.trial` and `paper_platform.run` take `--go <file>` and refuse, before the tape, the feed, the data folder or the phone page is touched, when it is missing or does not name this run. A go file is JSON: `go_id`, `given_by`, `his_words`, `given_at`, and `allows` (`program`, `trade_day`, `stretch` as the entry's own arguments name it, and `answers`: whether answers or a decider mailbox may be taken).
+Only the main session writes a go file, on Greg's word; the entry writes its `go_id` and the file's sha256 into `start.json` and the receipt. Code checks that a go names this run, not that Greg gave it.
+
 ## Answers taken during a run
 
 An answer is one JSON object on one line of a file: `id` (unique), `action` (`rule_off`, `rule_on` or `close`), `rule` (for the first two), `trade_id` (for `close`), `by` (who answered, for example `run:0081`), `packet` (`{"sha256", "tokens"}` or null) and `asked_at_sequence` (the journal sequence of the signal it answers, or null). Who answers is not decided. [`answers.py`](answers.py) holds the sources a session takes answers from and the check of one answer.

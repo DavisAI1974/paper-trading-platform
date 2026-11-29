@@ -17,6 +17,7 @@ a source that is not paced by the tape ignores it. A line that cannot be read is
 answer is applied is set by the session, on the tape's own time.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -309,3 +310,60 @@ class TimedAnswers:
 
     def left_behind(self):
         return dict(held_not_yet_due=len(self.held), source=self.source.left_behind())
+
+
+# ---- the go: no tape goes through the engine without one on record (Greg: "ask me before anything puts the tape
+# through the engine"). Code can check that a go file is named and says what the entry was given; it cannot check
+# that Greg gave it.
+
+class GoRefused(Exception):
+    """The reason an entry that reads a tape or a feed into a session is not started."""
+
+
+_NEEDED = "no tape goes through the engine without a go from Greg on record: "
+_GO_FIELDS = ("go_id", "given_by", "his_words", "given_at", "allows")
+_ALLOWS_FIELDS = ("program", "trade_day", "stretch", "answers")
+
+
+def read_go(path, program, arguments):
+    """The go file at `path`, checked against what the entry `program` was given; no tape or feed is opened.
+
+    `arguments` is `dict(trade_day=<ISO date>, stretch=<dict: the entry's own arguments that name the tape>,
+    answers=<True when answers or a decider mailbox are taken>)`. Returns `dict(go_id, sha256, file)`. Raises
+    GoRefused, naming each difference at once, when the file is missing, is not a go, or its `allows` is not what
+    the entry was given. `allows.answers` is a permission: a run that takes none is not refused by a go that allows them.
+    """
+    if path is None:
+        raise GoRefused(_NEEDED + "give --go <file>; only the main session writes one, on Greg's word")
+    try:
+        raw = Path(path).read_bytes()
+        go = json.loads(raw)
+    except (OSError, ValueError) as error:
+        raise GoRefused(_NEEDED + f"the go file {path} cannot be read ({type(error).__name__})") from None
+    if not isinstance(go, dict):
+        raise GoRefused(_NEEDED + f"the go file {path} is not one JSON object")
+    missing = [k for k in _GO_FIELDS if k not in go or (k != "allows" and not _text(go[k]))]
+    if missing or not isinstance(go["allows"], dict):
+        raise GoRefused(_NEEDED + f"the go file {path} lacks or empties: " + ", ".join(missing or ["allows"]))
+    allows, differences = go["allows"], []
+    absent = [k for k in _ALLOWS_FIELDS if k not in allows]
+    if absent:
+        differences.append("allows lacks " + ", ".join(absent))
+    if "program" in allows and allows["program"] != program:
+        differences.append(f"program: the go is for {allows['program']!r}, this entry is {program!r}")
+    if "trade_day" in allows and allows["trade_day"] != arguments["trade_day"]:
+        differences.append(f"trade_day: the go names {allows['trade_day']!r}, the arguments {arguments['trade_day']!r}")
+    if "stretch" in allows:
+        named = allows["stretch"] if isinstance(allows["stretch"], dict) else {}
+        given = arguments["stretch"]
+        if not isinstance(allows["stretch"], dict):
+            differences.append("stretch: the go's stretch is not an object")
+        for key in sorted(set(named) | set(given)):
+            if key not in named or key not in given or named[key] != given[key]:
+                differences.append(f"stretch.{key}: the go names {named.get(key, '(nothing)')!r}, "
+                                   f"the arguments {given.get(key, '(nothing)')!r}")
+    if "answers" in allows and arguments["answers"] and allows["answers"] is not True:
+        differences.append("answers: answers or a decider mailbox are taken, the go does not allow them")
+    if differences:
+        raise GoRefused(_NEEDED + f"the go {go['go_id']!r} is not for this run. " + "; ".join(differences))
+    return dict(go_id=go["go_id"], sha256=hashlib.sha256(raw).hexdigest(), file=str(path))

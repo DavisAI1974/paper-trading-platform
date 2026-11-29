@@ -1013,3 +1013,101 @@ def test_session_takes_nothing_of_crypto_ng_but_reads_and_line():
     assert all(module == "crypto_ng.tick" and name in ("reads", "line") for module, name in taken), taken
     assert session.NS_PER_SECOND == 1_000_000_000
     assert not hasattr(session, "NS")
+
+
+# ---- the lock: no tape goes through the engine without a go on record. These checks call the refusal paths only
+# (and the reading of a go file written here): no tape is opened, no trial and no session is run.
+import copy
+
+import pytest
+
+from paper_platform.answers import GoRefused, read_go
+
+_GO = dict(go_id="go-test-1", given_by="main session", his_words="a stand-in sentence written for this check",
+           given_at="2026-11-29T00:00:00Z",
+           allows=dict(program="paper_platform.trial", trade_day="2023-10-02",
+                       stretch=dict(market="nymex-ng", from_minute=0, minutes=30), answers=False))
+_ARGS = dict(trade_day="2023-10-02", stretch=dict(market="nymex-ng", from_minute=0, minutes=30), answers=False)
+
+
+def _go_file(tmp_path, go=None, name="go.json"):
+    path = tmp_path / name
+    path.write_text(json.dumps(_GO if go is None else go))
+    return path
+
+
+def test_no_go_file_refuses_and_says_a_go_from_greg_is_needed(tmp_path):
+    with pytest.raises(GoRefused, match="go from Greg"):
+        read_go(None, "paper_platform.trial", _ARGS)
+    with pytest.raises(GoRefused, match="go from Greg"):
+        read_go(tmp_path / "absent.json", "paper_platform.trial", _ARGS)
+    path = tmp_path / "bad.json"
+    path.write_text("not json")
+    with pytest.raises(GoRefused, match="go from Greg"):
+        read_go(path, "paper_platform.trial", _ARGS)
+    for gone in ("go_id", "given_by", "his_words", "given_at", "allows"):
+        with pytest.raises(GoRefused, match=gone):
+            read_go(_go_file(tmp_path, {k: v for k, v in _GO.items() if k != gone}), "paper_platform.trial", _ARGS)
+
+
+def test_a_go_that_names_what_the_entry_was_given_is_read_with_its_id_and_hash(tmp_path):
+    import hashlib
+    path = _go_file(tmp_path)
+    got = read_go(path, "paper_platform.trial", _ARGS)
+    assert got["go_id"] == "go-test-1" and got["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    # permission, not equality, for answers: a go that allows them is not broken by a run that takes none
+    go = copy.deepcopy(_GO)
+    go["allows"]["answers"] = True
+    assert read_go(_go_file(tmp_path, go, "go2.json"), "paper_platform.trial", _ARGS)["go_id"] == "go-test-1"
+
+
+@pytest.mark.parametrize("change, named", [
+    (lambda a: a.__setitem__("program", "paper_platform.run"), "program"),
+    (lambda a: a.__setitem__("trade_day", "2023-10-03"), "trade_day"),
+    (lambda a: a["stretch"].__setitem__("market", "other"), "stretch.market"),
+    (lambda a: a["stretch"].__setitem__("from_minute", 5), "stretch.from_minute"),
+    (lambda a: a["stretch"].__setitem__("minutes", 31), "stretch.minutes"),
+    (lambda a: a["stretch"].__setitem__("extra", 1), "stretch.extra"),
+    (lambda a: a.pop("stretch"), "stretch"),
+])
+def test_a_go_whose_allows_differs_in_one_field_refuses_and_names_that_field(tmp_path, change, named):
+    go = copy.deepcopy(_GO)
+    change(go["allows"])
+    with pytest.raises(GoRefused) as raised:
+        read_go(_go_file(tmp_path, go), "paper_platform.trial", _ARGS)
+    assert named in str(raised.value)
+
+
+def test_answers_taken_where_the_go_does_not_allow_them_refuses(tmp_path):
+    with pytest.raises(GoRefused, match="answers"):
+        read_go(_go_file(tmp_path), "paper_platform.trial", dict(_ARGS, answers=True))
+
+
+def test_every_difference_is_named_not_only_the_first(tmp_path):
+    go = copy.deepcopy(_GO)
+    go["allows"].update(trade_day="2023-10-17", answers=False)
+    go["allows"]["stretch"]["minutes"] = 1
+    with pytest.raises(GoRefused) as raised:
+        read_go(_go_file(tmp_path, go), "paper_platform.trial", dict(_ARGS, answers=True))
+    assert all(word in str(raised.value) for word in ("trade_day", "stretch.minutes", "answers"))
+
+
+def test_trial_and_run_refuse_before_opening_anything_without_a_go(tmp_path, monkeypatch, capsys):
+    """The data folder named here does not exist: a refusal for the go, not for the folder, shows it came first."""
+    from paper_platform import run, trial
+    absent = str(tmp_path / "no-such-data")
+    common = ["--data", absent, "--trade-day", "2023-10-02"]
+    cases = [(trial, ["--plan", str(tmp_path / "plan.json"), "--minutes", "30"]),
+             (run, ["--message-budget", "10", "--event-budget", "10", "--greg-go"])]
+    for entry, own in cases:
+        monkeypatch.setattr("sys.argv", ["x"] + common + own)
+        with pytest.raises(SystemExit) as stop:
+            entry.main()
+        assert stop.value.code == 2
+        assert "go from Greg" in capsys.readouterr().err
+        go = copy.deepcopy(_GO)  # a go for the other program
+        go["allows"]["program"] = "paper_platform." + ("run" if entry is trial else "trial")
+        monkeypatch.setattr("sys.argv", ["x"] + common + own + ["--go", str(_go_file(tmp_path, go, entry.__name__[-3:] + ".json"))])
+        with pytest.raises(SystemExit) as stop:
+            entry.main()
+        assert stop.value.code == 2 and "program" in capsys.readouterr().err

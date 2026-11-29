@@ -17,7 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 import requests
-from .answers import FileAnswers
+from .answers import FileAnswers, GoRefused, read_go
 from .api import wire
 from .causal_gate import PreflightDeadline
 from .journal_publication import GitJournal
@@ -249,6 +249,8 @@ def main():
     p.add_argument("--keep-tape-pace", action="store_true")
     # A local file that something else appends answers to while the run goes (answers.py). Switched off without it.
     p.add_argument("--answers", type=Path)
+    # The go file (written by the main session on Greg's word). Every mode of this entry reads a tape or a feed.
+    p.add_argument("--go", type=Path)
     args = p.parse_args()
     if args.answers and args.replay_receipt:
         p.error("a receipt replay takes no answers: it follows the original run's recorded rows")
@@ -266,6 +268,15 @@ def main():
         p.error("a stored capture has no active recorder connection")
     if not args.greg_go:
         p.error("Greg must start this run")
+    try:  # before the phone page, the data folder, the tape or the feed is touched
+        go = read_go(args.go, "paper_platform.run", dict(
+            trade_day=args.trade_day.isoformat(), answers=bool(args.answers),
+            stretch=dict(market=args.market, start_after_minutes=args.start_after_minutes,
+                         stop_after_minutes=args.stop_after_minutes,
+                         source="capture" if args.capture else "replay of a stored capture" if args.replay_capture
+                         else "stored tape")))
+    except GoRefused as error:
+        p.error(str(error))
 
     def refuse(reason):
         # A start Greg made and the runner refuses is a failure. The phone hears of it when both
@@ -327,7 +338,7 @@ def main():
             started=started, captured=args.capture or args.replay_capture, capture_connection=args.capture_connection,
             replay_capture=args.replay_capture is not None, capture_commit=args.capture_commit, replay_receipt=receipt,
             execution_plan=execution_plan, plan_source=plan_source, paced_from_ns=paced_from,
-            answers=FileAnswers(args.answers) if args.answers else None,
+            answers=FileAnswers(args.answers) if args.answers else None, go=go,
         )
         pub = Publication(s, url, push_url)
         pending = deque()
