@@ -193,7 +193,17 @@ class PaperExecution:
         # executed as before.
         exit_policy = plan.get("exit")
         self.give_back = None
-        if exit_policy is not None:
+        # Ticket 50: {"exit": {"decider_call": true}} is a third kind of exit. The give-back is not armed; the
+        # hold call is asked inside the step (ask_hold_call, with the hook the session's owner sets) and a rule's
+        # own close stays a research signal and sends no order, as under the give-back.
+        self.decider_call = False
+        self.hold_hook = None
+        if exit_policy is not None and isinstance(exit_policy, dict) and "decider_call" in exit_policy:
+            if exit_policy != {"decider_call": True} or run is None:
+                raise ValueError("the plan's decider_call exit is {\"decider_call\": true} alone, "
+                                 "and the run's ID for its order tags")
+            self.decider_call = True
+        elif exit_policy is not None:
             if (not isinstance(exit_policy, dict) or "give_back_fraction" not in exit_policy or run is None
                     or exit_policy.keys() - {"give_back_fraction", "also_before_profit"}
                     or type(exit_policy.get("also_before_profit", False)) is not bool):
@@ -318,7 +328,7 @@ class PaperExecution:
     def instructions(self, signal):
         """Route the originating signal and any independently configured manager orders."""
         parent = signal["rule"]
-        if (self.give_back is not None and signal["action"] in ("close", "exit")
+        if ((self.give_back is not None or self.decider_call) and signal["action"] in ("close", "exit")
                 and signal.get("trade_data") is not False and signal["reason"] != "trade day ended"):
             # Under the give-back exit a rule's own close stays a research signal in the journal and sends no
             # order: the paper trade is closed by the give-back. The end of the trade day and every
