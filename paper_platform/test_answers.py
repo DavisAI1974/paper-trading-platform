@@ -987,3 +987,13 @@ def test_the_applied_count_is_added_only_once_the_row_is_written():
     s._take_answers(5)
     assert s.answers_applied == 0 and s.answers_taken == 1  # the first write failed: nothing was applied
     assert len(rows) == 1 and rows[0]["applied"] is False and "could not be written" in rows[0]["reason"]
+
+
+def test_two_keys_that_become_the_same_string_are_both_named_and_neither_is_kept():
+    from paper_platform.session import _plain
+    left_out = []
+    got = _plain({1: "a", "1": "b", "other": 3, 2: "c"}, "stand", left_out)
+    assert got == {"other": 3, "2": "c"}
+    clash = [e for e in left_out if "same string" in e["reason"]]
+    assert sorted(e["name"] for e in clash) == ["stand['1']", "stand[1]"]
+    assert all("'1'" in e["reason"] for e in clash)

@@ -46,10 +46,22 @@ def _plain(value, name, left_out, depth=0):
             return _plain(value.item(), name, left_out, depth + 1)
         if isinstance(value, dict):
             out = {}
-            for key, item in list(value.items()):
+            items = list(value.items())
+            made = {}  # the string each key becomes -> the keys that become it
+            for key, _ in items:
+                made.setdefault(key if isinstance(key, str) else str(key), []).append(key)
+            for key, item in items:
+                text = key if isinstance(key, str) else str(key)
+                if len(made[text]) > 1:
+                    # Two keys that become one string: neither value is kept in the other's place; both are named.
+                    left_out.append(dict(name=f"{name}[{key!r}]", reason=(
+                        f"the key {key!r} ({type(key).__name__}) becomes the same string {text!r} as "
+                        + ", ".join(f"{k!r} ({type(k).__name__})" for k in made[text] if k is not key)
+                        + ": neither value is kept")))
+                    continue
                 got = _plain(item, f"{name}.{key}", left_out, depth + 1)
                 if got is not _LEFT:
-                    out[key if isinstance(key, str) else str(key)] = got
+                    out[text] = got
             return out
         if isinstance(value, (list, tuple, set, frozenset)) or type(value).__name__ == "deque":
             items = list(value) if not isinstance(value, (set, frozenset)) else sorted(value, key=repr)
