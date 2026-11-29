@@ -26,6 +26,38 @@ def _parent_entry(db, run, exit_event):
     return selected
 
 
+def decider_rows(db, run, through=None):
+    """{base trade id: what the second decider answered about the signal that opened it}, from the journal's question, answer
+    and companion `decider reading` rows. Empty for a run that has none (last time's runs)."""
+    where, params = "run=?", [run]
+    if through is not None:
+        where += " AND sequence<=?"
+        params.append(through)
+    rows = db.execute(f"SELECT body FROM events WHERE {where} AND json_extract(body,'$.kind') IN "
+                      "('question','answer','decider reading') ORDER BY sequence", params).fetchall()
+    questions, answers, readings = {}, {}, {}
+    for (body,) in rows:
+        event = json.loads(body)
+        if event["kind"] == "question":
+            questions[event["signal_sequence"]] = event
+        elif event["kind"] == "answer":
+            answers[event["asked_at_sequence"]] = event
+        else:
+            readings[event["signal_sequence"]] = event
+    out = {}
+    for sequence, question in questions.items():
+        answer = answers.get(sequence)
+        if answer is None:
+            continue
+        reading = readings.get(sequence, {})
+        out[question["trade_id"]] = dict(
+            sequence=sequence, action=answer["action"], applied=answer.get("applied"), by=answer.get("by"),
+            why=answer.get("why") or (answer.get("answer") or {}).get("why") or answer.get("reason"),
+            rests_on=reading.get("rests_on"), timer_signal=bool(reading.get("timer_signal")),
+            guard_problems=reading.get("guard_problems") or [])
+    return out
+
+
 def _endpoint(event, reason):
     if event is None:
         return None
@@ -161,7 +193,9 @@ def trade_rows(db, run, rule=None, *, trade_id=None, through=None):
             else:
                 row["entry_signal"] = parent
     ordered = list(reversed(rows.values()))
+    deciders = decider_rows(db, run, through) if ordered else {}
     for row in ordered:
+        row["decider"] = deciders.get(row["trade_id"].split("/")[0])
         row["timing"] = _timing(row)
         row["result"] = _result(row)
     return ordered

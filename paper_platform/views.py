@@ -59,6 +59,33 @@ def result_line(trade, profile):
     return (f"<span class='trade-end'><b>P/L · paper fills, no trade cost</b> · {over}{stop}</span>")
 
 
+def decider_line(d, trade_id=None):
+    """"second decider: take|skip|none" with the lines it rested on, as the journal's companion row holds them."""
+    own = trade_id is None or trade_id == trade_id.split("/")[0]
+    words = f"second decider: {e(d['action'])}" + ("" if own else " (on the signal that opened this trade's parent)")
+    if d.get("timer_signal"):
+        words += " · a timer signal: it was handed the last row before the signal and could not read it" if d["action"] != "take" \
+            else " · a timer signal"
+    if d.get("rests_on"):
+        words += " · rested on " + ", ".join(e(i) for i in d["rests_on"])
+    if d.get("why"):
+        words += f" · {e(d['why'])}"
+    return f"<small>{words}</small>"
+
+
+def decider_skip_card(answer, signal):
+    """The card of a signal the second decider skipped: the rule, the side, the time to the nanosecond, the bid and ask, and its
+    reason word for word. A timer signal it could not read says so."""
+    d = answer
+    timer = (" · timer signal: handed the last row before it; the program could not read it" if d.get("timer_signal") else "")
+    return ("<article>" + f"<strong>{e(signal.get('rule'))} · second decider: skip</strong>"
+            f"<p>{e(d.get('why') or '')}</p>"
+            f"<small>{e(signal.get('rule'))} · {e(signal.get('side'))} · signal {e(signal.get('received'))} ns · "
+            f"{eastern_time(signal['received'])} · bid {e(signal.get('bid'))} · ask {e(signal.get('ask'))}{timer}</small>"
+            + (f"<small>Rested on {', '.join(e(i) for i in d['rests_on'])}</small>" if d.get("rests_on") else "")
+            + "</article>")
+
+
 def trade_card(trade, profile):
     def time_at(event):
         return eastern_time(event.get("fill_received_ns", event["received"]))
@@ -131,6 +158,8 @@ def trade_card(trade, profile):
               endpoint(exit_label, timing["time_out"], no_exit, exit_intent),
               result_line(trade, profile),
               f'</summary><small>Trade · {e(key)}</small>']
+    if trade.get("decider"):
+        fields.append(decider_line(trade["decider"], trade_id=key))
     if entry and (entry["rule"] != rule or entry["kind"] == "signal"):
         label = "Parent entry" if entry["rule"] != rule else "Entry"
         fields.append(leg(label + (" order" if entry["kind"] == "paper order" else " signal"), entry))
@@ -184,7 +213,10 @@ def trade_card(trade, profile):
     return "".join(fields) + "</details>"
 
 
-def card(event, profile):
+def card(event, profile, decider=None):
+    """`decider`: for an answer row the second decider skipped, dict(answer=<decider_rows entry>, signal=<the signal's row>)."""
+    if decider is not None and event.get("kind") == "answer" and event.get("action") == "skip":
+        return decider_skip_card(decider["answer"], decider["signal"])
     fields = [
         f"<strong>{e(' · '.join(str(event[k]) for k in ('rule', 'kind', 'action') if event.get(k)))}</strong>",
         f"<p>{e(event.get('reason', ''))}</p>",
@@ -290,7 +322,8 @@ def older_events_link(market, rule, run, before):
             'hx-target="closest div" hx-swap="outerHTML">Earlier events</a></div>')
 
 
-def page(market, rule, state, history=(), *, live=True, run="", trades=(), runs=(), earlier=None, archived_page=False, journal_cursor=None):
+def page(market, rule, state, history=(), *, live=True, run="", trades=(), runs=(), earlier=None, archived_page=False, journal_cursor=None,
+         skips=None):
     profiles = markets()
     profile = profiles[market]
     rules = catalogue()
@@ -360,7 +393,7 @@ def page(market, rule, state, history=(), *, live=True, run="", trades=(), runs=
             + '</div><p class="empty-trades">No trades recorded.</p></section>'
             '<h2>Events</h2>' if live or rule else ""
         ),
-        cards="".join(card(row, profile) for row in reversed(history)),
+        cards="".join(card(row, profile, (skips or {}).get(row.get("sequence"))) for row in reversed(history)),
         stream=e("/stream?" + query) if live and not archived_page else "",
         chart=e(chart),
         hide_chart="" if chart else "hidden",

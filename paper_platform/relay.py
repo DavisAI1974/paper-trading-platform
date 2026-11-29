@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from .rulebook import catalogue
 from .market import markets
-from .trades import trade_rows
+from .trades import decider_rows, trade_rows
 from .views import card, older_events_link, page, run_history, stop_details, trade_card
 
 
@@ -235,6 +235,23 @@ def relay():
                     line_names=dict(dipole="dipole (60 s), natural gas, from the trade day's sheet",
                                     exhaustion="exhaustion (20 s), natural gas, from the trade day's sheet"))
 
+    def skip_cards(db, run, events):
+        """{answer sequence: dict(answer, signal)} for the answer rows of `events` that are second-decider skips."""
+        out = {}
+        wanted = [e for e in events if e.get("kind") == "answer" and e.get("action") == "skip"]
+        if not wanted:
+            return out
+        known = decider_rows(db, run)
+        for e in wanted:
+            signal = db.execute("SELECT body FROM events WHERE run=? AND sequence=?", (run, e["asked_at_sequence"])).fetchone()
+            question = db.execute("SELECT body FROM events WHERE run=? AND json_extract(body,'$.kind')='question' "
+                                  "AND json_extract(body,'$.signal_sequence')=?", (run, e["asked_at_sequence"])).fetchone()
+            if signal and question:
+                d = known.get(json.loads(question[0])["trade_id"])
+                if d:
+                    out[e["sequence"]] = dict(answer=d, signal=json.loads(signal[0]))
+        return out
+
     def recent_runs(db, market):
         return db.execute(
             "SELECT run, json_extract(body,'$.trade_day'), json_extract(body,'$.status') "
@@ -250,6 +267,7 @@ def relay():
 
         async def rows():
             cursor, current = after, run
+            skips = {}
             terminal_sent = False
             heartbeat = time.monotonic()
             if html:
@@ -275,6 +293,7 @@ def relay():
                             "SELECT sequence,body FROM events WHERE run=? AND sequence>? ORDER BY sequence LIMIT 256",
                             (current, cursor),
                         ).fetchall()
+                        skips = skip_cards(db, current, [json.loads(b) for _, b in batch]) if html else {}
                         if html:
                             changed_trades = {}
                             for seq, body in batch:
@@ -306,7 +325,7 @@ def relay():
                     last_sent = cursor
                     if html:
                         reason = event.get("reason") if event["kind"] == "status" else None
-                        payload = dict(html=card(event, profile), status=reason if reason and reason != "started" else "active")
+                        payload = dict(html=card(event, profile, skips.get(event["sequence"])), status=reason if reason and reason != "started" else "active")
                         if cursor in trade_updates:
                             trade = trade_updates[cursor]
                             payload.update(trade_id=trade["trade_id"], trade_rule=trade["rule"],
@@ -395,7 +414,8 @@ def relay():
             if "run" not in state:
                 raise HTTPException(404, "unknown run")
             events, earlier = event_history(db, run, rule, before)
-        return "".join(card(event, profiles[market]) for event in events) + older_events_link(market, rule, run, earlier)
+            skips = skip_cards(db, run, events)
+        return "".join(card(event, profiles[market], skips.get(event["sequence"])) for event in events) + older_events_link(market, rule, run, earlier)
 
     @app.get("/", response_class=HTMLResponse, dependencies=[Depends(viewer)])
     def dashboard(market: str = "nymex-ng", rule: str = "", run: str = "", before: int | None = None):
@@ -410,9 +430,10 @@ def relay():
             journal_cursor, = db.execute("SELECT coalesce(max(sequence),-1) FROM events WHERE run=?",
                                          (displayed_run,)).fetchone()
             recent, earlier = event_history(db, displayed_run, rule, before)
+            skips = skip_cards(db, displayed_run, recent)
             trades = trade_rows(db, state.get("run"), rule)
             runs = recent_runs(db, market)
         return page(market, rule, state, reversed(recent), run=run, trades=trades, runs=runs,
-                    earlier=earlier, archived_page=before is not None, journal_cursor=journal_cursor)
+                    earlier=earlier, archived_page=before is not None, journal_cursor=journal_cursor, skips=skips)
 
     return app

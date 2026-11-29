@@ -84,3 +84,71 @@ def test_a_run_with_no_such_rows_draws_as_it_does_today(kept):
     assert len(data["fills"]) == sum(1 for r in rows if r["kind"] == "fill" and r.get("kind") == "fill")
     page = client.get("/", params=dict(run=run), auth=auth).text
     assert DIPOLE not in page and EXHAUSTION not in page and 'id="lines-canvas"' not in page and "second decider" not in page.lower()
+
+
+# ------------------------------------------------------------------------------------------------------------- P7
+import html as htmltext
+
+
+def _page_text(client, auth, run):
+    page = client.get("/", params=dict(run=run), auth=auth).text
+    return htmltext.unescape(page)
+
+
+def test_the_earlier_events_list_carries_the_same_skip_card(scratch):
+    client, auth, rows = scratch
+    more = htmltext.unescape(client.get("/event-history", params=dict(run=rows[0]["run"], before=10 ** 6), auth=auth).text)
+    skipped = [r for r in rows if r["kind"] == "answer" and r["action"] == "skip"]
+    assert skipped and all(sum("second decider: skip" in c and a["why"] in c for c in more.split("<article>")) == 1 for a in skipped)
+
+
+def test_each_trade_card_says_what_the_second_decider_answered_and_the_lines_it_rested_on(scratch):
+    client, auth, rows = scratch
+    text = _page_text(client, auth, rows[0]["run"])
+    readings = [r for r in rows if r["kind"] == "decider reading"]
+    answers = {r["asked_at_sequence"]: r for r in rows if r["kind"] == "answer"}
+    takes = [r for r in readings if answers[r["signal_sequence"]]["action"] == "take"]
+    assert takes
+    for r in takes:
+        card = next(c for c in text.split('<details id="trade-') if f"Trade · {r['trade_id']}</small>" in c)
+        assert "second decider: take" in card
+        for line in r["rests_on"]:
+            assert line in card.split("</details>")[0]
+
+
+def test_a_signal_the_decider_skipped_is_a_card_of_its_own_with_its_reason_word_for_word(scratch):
+    client, auth, rows = scratch
+    text = _page_text(client, auth, rows[0]["run"])
+    answers = [r for r in rows if r["kind"] == "answer" and r["action"] == "skip"]
+    assert answers
+    for a in answers:
+        sig = next(r for r in rows if r["sequence"] == a["asked_at_sequence"])
+        cards = [c for c in text.split("<article>")[1:] if "second decider: skip" in c and a["why"] in c]
+        assert len(cards) == 1, a["why"]
+        card = cards[0]
+        for need in (sig["rule"], sig["side"], str(sig["received"]), str(sig["bid"]), str(sig["ask"])):
+            assert need in card, need
+        assert "timer signal" not in card
+
+
+def test_nothing_known_only_afterwards_is_on_a_card(scratch):
+    client, auth, rows = scratch
+    text = _page_text(client, auth, rows[0]["run"])
+    assert "WITH" not in text and "AGAINST" not in text and "steps_left" not in text and "with_or_against" not in text
+
+
+def test_a_timer_signal_the_program_could_not_read_says_so(tmp_path, monkeypatch, scratch):
+    # change: one real reading row of the scratch journal (the skipped signal's) has timer_signal true and `marked` set, as the
+    # run writes it for a signal fired by a timer between two rows; nothing else of the journal is changed.
+    client, auth, rows = scratch
+    changed = []
+    for r in rows:
+        if r["kind"] == "decider reading" and r["answer"] == "skip":
+            r = dict(r, timer_signal=True, marked="timer signal: the last row before it")
+        changed.append(r)
+    path = tmp_path / "changed.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in changed))
+    other, auth2, headers = _client(tmp_path / "two", monkeypatch) if (tmp_path / "two").mkdir() is None else None
+    _post(other, headers, path)
+    text = _page_text(other, auth2, rows[0]["run"])
+    assert any("timer signal" in c and "second decider: skip" in c for c in text.split("<article>")[1:])
