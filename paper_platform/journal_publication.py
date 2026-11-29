@@ -18,7 +18,6 @@ class JournalCut:
 
 
 PLATFORM = Path(__file__).resolve().parent.parent
-FOLLOWER_LOG = "graph-follower.log"
 
 
 def follower_command(graph_data, run, platform=PLATFORM):
@@ -148,7 +147,7 @@ class GitJournal:
         if self.follower is None or self.follower_done:
             return
         self.follower_done = True
-        run, output = self.session.run, self.session.folder / FOLLOWER_LOG
+        run, output = self.session.run, self.session.folder.parent / f"{self.session.run}.graph-follower.log"
         command = follower_command(self.follower["data"], run)
         try:
             markets = Path(self.follower["markets"])

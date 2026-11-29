@@ -45,10 +45,10 @@ def test_first_push_starts_the_follower_with_the_exact_command(tmp_path):
     want = ["python3", "-m", "tools.kgraph.live", "follow", "--data", str(tmp_path / "data"), "--run", _RUN,
             "--watch", "--fetch", "--platform", str(_PLATFORM)]
     assert follower_command(tmp_path / "data", _RUN, _PLATFORM) == want
-    assert launcher.asked == [dict(command=want, cwd=markets, output=folder / "graph-follower.log")]
+    assert launcher.asked == [dict(command=want, cwd=markets, output=folder.parent / f"{_RUN}.graph-follower.log")]
     record = session.initial["graph_follower"]
     assert record["started"] is True and record["command"] == want and record["pid"] == 4242
-    assert record["output"] == str(folder / "graph-follower.log") and record["time"]
+    assert record["output"] == str(folder.parent / f"{_RUN}.graph-follower.log") and record["time"]
     json.dumps(record)
 
 
@@ -86,3 +86,15 @@ def test_a_missing_markets_folder_is_recorded_and_the_run_goes_on(tmp_path):
     assert j.pushed == "commit" and launcher.asked == []
     assert session.initial["graph_follower"]["started"] is False
     assert str(markets) in session.initial["graph_follower"]["reason"]
+
+
+def test_the_log_is_outside_the_runs_folder_and_the_record_names_nothing_inside_it(tmp_path):
+    launcher = Launcher()
+    j, session, pushes, markets, folder = journal(tmp_path, options=True, launcher=launcher)
+    j._push_commit()
+    record = session.initial["graph_follower"]
+    log = Path(record["output"])
+    assert log.parent == folder.parent and folder not in log.parents
+    assert not any(folder in Path(str(v)).parents or Path(str(v)) == folder
+                   for k, v in record.items() if k in ("output", "command", "cwd") and not isinstance(v, list))
+    assert not any(str(folder) in str(part) for part in record["command"])
