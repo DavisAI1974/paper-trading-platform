@@ -207,7 +207,11 @@ class Session:
         self, data_root, trade_day, *, message_budget, output_budget, market_key="nymex-ng", on_event=None,
         started=None, execution_plan=None, captured=None, plan_source=None, capture_connection=None,
         replay_capture=False, capture_commit=None, replay_receipt=None, paced_from_ns=None,
-        answers=None, answer_close=False, decider=None, decider_mbo_window_s=None, go=None,  # answer_close is accepted and ignored: closing by answer is not built
+        answers=None, answer_close=False, decider=None, decider_mbo_window_s=None, go=None,
+        # source: an object with `.messages()` (one message dict at a time, as HistoricalFeed makes them) and `.sources`
+        # (the list the journal's start row names as the inputs). None = the tape's feed, as before.
+        # no_clock_stop: True lifts the 5.75-hour wall-clock stop for a run whose tape is not on the wall clock.
+        source=None, no_clock_stop=False,  # answer_close is accepted and ignored: closing by answer is not built
     ):
         # A decider (answers.py) is asked at each opening signal of a rule the plan trades; None = no gate.
         self.decider = decider
@@ -230,7 +234,8 @@ class Session:
         # 5 pm to 6 pm hour (Greg, 2026-11-24). A replay keeps the 5.75 hours: its tape is not on the wall clock.
         follows_live = captured is not None and not replay_capture
         self.stop_seconds, self.clock_stop = clock_stop(self.started) if follows_live else (LIMIT_SECONDS, CLOCK_STOP)
-        self.deadline = self.started + self.stop_seconds
+        self.no_clock_stop = bool(no_clock_stop)
+        self.deadline = float("inf") if self.no_clock_stop else self.started + self.stop_seconds
         if time.monotonic() >= self.deadline:
             raise PreflightDeadline("5.75-hour limit reached before paper startup" if self.clock_stop == CLOCK_STOP
                                     else "the stop before 5 pm Eastern was reached before paper startup")
@@ -309,6 +314,14 @@ class Session:
                             original_run=replay_receipt["run"] if replay_receipt else None,
                             checkpoint_commit=capture_commit, warm_through=None if replay_capture else self.warm_through,
                             reference="frame SHA-256 and tape position")]
+        elif source is not None:
+            # A source of messages given by the caller takes the tape feed's place at this one seam. The prefix
+            # check replays physically truncated tape arrays (`feed.week`), which a source need not have: it is
+            # not run, and the journal's start row says so.
+            self.feed = source
+            causal_check = {"status": "not run: a source of messages was given"}
+            self.stream = self.feed.messages()
+            sources = self.feed.sources
         else:
             self.feed = HistoricalFeed(folder, trade_day, market_key)
             causal_check = check_prefix(self.feed, self.rules, self.deadline)
@@ -328,7 +341,7 @@ class Session:
             execution_plan=execution_plan,
             execution_plan_source=plan_source,
             execution_plan_sha256=hashlib.sha256(json.dumps(execution_plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if execution_plan is not None else None,
-            manifest_sha256=None if self.captured else digest(folder / "MANIFEST.json"),
+            manifest_sha256=None if self.captured or source is not None else digest(folder / "MANIFEST.json"),
             data_commit=git(self.data_root, "rev-parse", "HEAD"),
             calculation_files={path: digest(code / path) for path in (
                 "paper_platform/inputs.py", "crypto_ng/tick.py", "root/calcs/quote_runs.py",
@@ -350,6 +363,8 @@ class Session:
                 paced_from_tape_ns=paced_from_ns,
             ),
         )
+        if self.no_clock_stop:  # named only when set: a start row without it is the start row of before
+            self.initial["constants"]["clock_stop_lifted"] = True
         if go is not None:
             self.initial["go"] = dict(go)  # go_id, sha256 of the go file, the file: in start.json and the receipt
         if answers is not None or decider is not None:
