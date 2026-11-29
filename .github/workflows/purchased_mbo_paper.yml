@@ -11,6 +11,24 @@ on:
         type: string
         required: false
         default: 46199c5f4af03fde341535a7aff6a0396300cc73
+      graph_follower:
+        description: Start the live graph follower with the run and keep the graph it wrote on its own branch graph-follow/RUN_ID
+        type: boolean
+        required: false
+        default: false
+      markets_ref:
+        description: With graph_follower, the branch of DavisAI1974/Markets whose follower code (tools/kgraph/live.py) is used
+        type: string
+        required: false
+      graph_ref:
+        description: With graph_follower, the branch of markets-data whose graph and experiment record the follower adds to (never pushed to)
+        type: string
+        required: false
+      follower_wait_minutes:
+        description: With graph_follower, the most minutes to wait after the run for the follower to end by itself
+        type: string
+        required: false
+        default: '10'
       greg_go:
         description: Start this paper session
         type: boolean
@@ -74,6 +92,18 @@ jobs:
             echo "The go_file input must name a go file under paper-trading/ in the markets-data checkout; it is empty or outside it." >&2
             exit 1
           fi
+      - name: "Follower: check its inputs"
+        if: ${{ inputs.graph_follower }}
+        env:
+          MARKETS_REF: ${{ inputs.markets_ref }}
+          GRAPH_REF: ${{ inputs.graph_ref }}
+          WAIT: ${{ inputs.follower_wait_minutes }}
+          ORIGINAL_RUN: ${{ inputs.original_run }}
+        run: |
+          if [[ -z "$MARKETS_REF" || -z "$GRAPH_REF" || ! "$WAIT" =~ ^[0-9]+$ || -n "$ORIGINAL_RUN" ]]; then
+            echo "graph_follower needs markets_ref, graph_ref and a whole number of wait minutes, and is not for a receipt replay (original_run)." >&2
+            exit 1
+          fi
       - name: Start the 5.75-hour run clock
         run: python3 -c 'import time; print(f"PAPER_RUN_STARTED_NS={time.monotonic_ns()}")' >> "$GITHUB_ENV"
       - name: Read the selected platform commit
@@ -107,7 +137,12 @@ jobs:
           RUN_ID: ${{ inputs.original_run }}
           TAPE: ${{ inputs.tape }}
           PLAN: ${{ inputs.execution_plan }}
+          GRAPH_FOLLOWER: ${{ inputs.graph_follower }}
         run: |
+          if [[ "$GRAPH_FOLLOWER" == true && -n "$RUN_ID" ]]; then
+            echo "The follower is not started for a receipt replay: that run uses the earlier commit's code." >&2
+            exit 1
+          fi
           if [[ -n "$RUN_ID" ]]; then
             [[ "$TAPE" == live-capture && "$RUN_ID" =~ ^[0-9a-f]{32}$ && -z "$PLAN" ]]
           else
@@ -132,6 +167,32 @@ jobs:
           fi
           git worktree add --detach "$RUNNER_TEMP/original-platform" "$revision"
           echo "PLATFORM_ROOT=$RUNNER_TEMP/original-platform" >> "$GITHUB_ENV"
+      - name: "Follower: check out Markets (follower code only)"
+        if: ${{ inputs.graph_follower }}
+        env:
+          MARKETS_REF: ${{ inputs.markets_ref }}
+          MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
+        run: |
+          # Only what tools/kgraph/live.py imports (tools/exp_dag.py, tools/kgraph/); it imports the standard library only,
+          # so nothing is installed. One branch, one commit, no tags.
+          auth=$(printf 'x-access-token:%s' "$MARKETS_DATA_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git init --quiet markets-follower
+          cd markets-follower
+          git remote add origin https://github.com/DavisAI1974/Markets.git
+          git sparse-checkout init --no-cone
+          printf '%s\n' /tools/__init__.py /tools/exp_dag.py /tools/kgraph/ | git sparse-checkout set --no-cone --stdin
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --depth=1 --no-tags origin "+refs/heads/$MARKETS_REF:refs/remotes/origin/$MARKETS_REF"
+          git checkout --quiet --detach "refs/remotes/origin/$MARKETS_REF"
+          python -c "import tools.kgraph.live"
+      - uses: ./.github/actions/markets-data
+        if: ${{ inputs.graph_follower }}
+        with:
+          path: graph-data
+          ref: refs/heads/${{ inputs.graph_ref }}
+          paths: |
+            graph
+            experiments
       - name: Install the selected platform requirements
         run: python -m pip install -r "$PLATFORM_ROOT/paper_platform/requirements.txt"
       - if: inputs.tape == 'purchased-capture' || inputs.tape == 'live-capture'
@@ -160,6 +221,7 @@ jobs:
           EVENT_BUDGET: ${{ inputs.event_budget }}
           PHONE_PAGE: ${{ inputs.phone_page }}
           GO_FILE: ${{ inputs.go_file }}
+          GRAPH_FOLLOWER: ${{ inputs.graph_follower }}
           STOP_AFTER_MINUTES: ${{ inputs.stop_after_minutes }}
           MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
           # The phone page's address is not a secret. The variable, when set, takes its place.
@@ -192,4 +254,51 @@ jobs:
               plan_args+=(--stop-after-minutes "$STOP_AFTER_MINUTES")
             fi
           fi
+          if [[ "$GRAPH_FOLLOWER" == true ]]; then
+            plan_args+=(--graph-follower "$GITHUB_WORKSPACE/markets-follower" --graph-data "$GITHUB_WORKSPACE/graph-data")
+          fi
           exec python -B -m paper_platform.run "${capture_args[@]}" "${plan_args[@]}" --greg-go --go "$GITHUB_WORKSPACE/purchased-inputs/$GO_FILE" --data "$GITHUB_WORKSPACE/purchased-inputs" --market "$MARKET" --trade-day "$TRADE_DAY" --message-budget "$MESSAGE_BUDGET" --event-budget "$EVENT_BUDGET"
+      - name: "Follower: wait, keep what it wrote"
+        if: ${{ always() && inputs.graph_follower }}
+        env:
+          WAIT: ${{ inputs.follower_wait_minutes }}
+          MARKETS_DATA_TOKEN: ${{ secrets.MARKETS_DATA_TOKEN }}
+        run: |
+          shopt -s nullglob
+          logs=("$GITHUB_WORKSPACE"/purchased-inputs/paper-trading/*.graph-follower.log)
+          if (( ${#logs[@]} != 1 )); then
+            echo "The follower was not started by this job (no follower log): nothing pushed." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          RUN_ID=$(basename "${logs[0]}" .graph-follower.log)
+          [[ "$RUN_ID" =~ ^[0-9a-f]{32}$ ]] || { echo "The follower log name holds no run id: nothing pushed." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          end=$(( $(date +%s) + WAIT * 60 ))
+          while pgrep -f "tools.kgraph.live follow .*--run $RUN_ID" > /dev/null && (( $(date +%s) < end )); do sleep 5; done
+          if pgrep -f "tools.kgraph.live follow .*--run $RUN_ID" > /dev/null; then
+            pkill -f "tools.kgraph.live follow .*--run $RUN_ID" || true
+            echo "The follower was still running after $WAIT minutes and was stopped."
+          fi
+          {
+            echo "Run id: $RUN_ID"
+            echo "Run branch: paper-runs/$RUN_ID"
+            echo "Graph branch: graph-follow/$RUN_ID"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cd "$GITHUB_WORKSPACE/graph-data"
+          git add graph experiments
+          if git diff --cached --quiet; then
+            echo "The follower wrote nothing under graph/ or experiments/: nothing pushed." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git -c user.name="NG Paper Recorder" -c user.email=paper@users.noreply.github.com commit --quiet -m "Graph follower output for paper run $RUN_ID [skip ci]"
+          auth=$(printf 'x-access-token:%s' "$MARKETS_DATA_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push https://github.com/DavisAI1974/markets-data.git "HEAD:refs/heads/graph-follow/$RUN_ID"
+          echo "Pushed to graph-follow/$RUN_ID." | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "Follower: upload the log"
+        if: ${{ always() && inputs.graph_follower }}
+        # actions/upload-artifact v4.6.2, by commit
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: graph-follower-log
+          path: purchased-inputs/paper-trading/*.graph-follower.log
+          if-no-files-found: ignore
