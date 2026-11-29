@@ -968,3 +968,22 @@ def test_the_receipt_says_what_the_source_left_behind(tmp_path):
                      decider_hash=hashlib.sha256(), decider_mbo_window_s=None)
     receipt = s.answers_receipt()
     assert receipt["waiting_at_stop"] == 1 and receipt["left_behind"]["unfinished_last_line"] == 1
+
+
+def test_the_applied_count_is_added_only_once_the_row_is_written():
+    rows = []
+    s = bare_session(Handing(dict(id="a", action="rule_off", rule="CL01", by="x", packet=None, asked_at_sequence=None)),
+                     rows, rules={"CL01": {}}, _orders_for=lambda rule: True)
+    real = s.write
+    calls = []
+
+    def write_breaks_once(kind, **fields):
+        calls.append(kind)
+        if len(calls) == 1:
+            raise OSError("the journal could not be written")
+        return real(kind, **fields)
+
+    s.write = write_breaks_once
+    s._take_answers(5)
+    assert s.answers_applied == 0 and s.answers_taken == 1  # the first write failed: nothing was applied
+    assert len(rows) == 1 and rows[0]["applied"] is False and "could not be written" in rows[0]["reason"]

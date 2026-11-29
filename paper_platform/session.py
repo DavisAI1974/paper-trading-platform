@@ -562,17 +562,17 @@ class Session:
                 reason = self._answer_refusal(answer)
                 if isinstance(answer, dict) and isinstance(answer.get("id"), str):
                     self.answers_seen.add(answer["id"])
-                if reason is None:
-                    self.answers_applied += 1
                 row = dict(answer=answer, tape_received_ns=tape_ns, applied=reason is None)
                 if reason is not None:
                     row["reason"] = reason
                 written = self.write("answer", **row)
+                if reason is None:
+                    self.answers_applied += 1  # only now: the row says applied, and it is written
                 self.answer_rows_taken += 1
                 if reason is None:
                     self._apply_answer(answer, written)
             except Exception as error:
-                if written:
+                if written and reason is None:
                     self.answers_applied -= 1  # the row above says applied; the next row says it failed
                 self._answer_failed(answer, tape_ns, "applying the answer failed" if written else "the answer failed",
                                     error)
