@@ -904,3 +904,67 @@ def test_the_receipts_answer_rows_add_up_with_failure_rows_counted_apart():
     assert receipt["taken"] == 2 and receipt["applied"] == 1 and receipt["failure_rows"] == 1
     assert receipt["rows_for_taken"] == 2 and len(answer_rows) == receipt["rows_for_taken"] + receipt["failure_rows"] == 3
     assert len(answer_rows) > receipt["taken"] + receipt["decider"]["asked"]  # the numbers differ, and now say why
+
+
+# ---- no answer is dropped without a record (run 242). The lines are written here; no tape, no market data.
+def test_a_blank_line_is_returned_marked_not_skipped(tmp_path):
+    path = tmp_path / "answers.jsonl"
+    path.write_text(line(id="a1") + "\n   \n" + line(id="a2"))
+    taken = FileAnswers(path).take()
+    assert len(taken) == 4
+    assert [a.get("id") for a in taken if "_malformed" not in a] == ["a1", "a2"]
+    blanks = [a for a in taken if "_malformed" in a]
+    assert len(blanks) == 2 and all("blank" in a["_malformed"] for a in blanks)
+    assert all(validate(a) is not None for a in blanks)
+
+
+def test_a_last_line_without_a_newline_is_counted_waiting_and_named_when_the_run_stops(tmp_path):
+    path = tmp_path / "answers.jsonl"
+    source = FileAnswers(path)
+    assert source.waiting() == 0 and source.left_behind()["unfinished_last_line"] == 0  # no file yet
+    path.write_text(line(id="a1") + line(id="a2").rstrip("\n"))
+    assert [a["id"] for a in source.take()] == ["a1"]
+    assert source.waiting() == 1
+    behind = source.left_behind()
+    assert behind["unfinished_last_line"] == 1 and "no newline" in behind["unfinished_reason"]
+    with path.open("a") as f:
+        f.write("\n")
+    assert source.waiting() == 1 and source.left_behind()["complete_lines_not_taken"] == 1
+    assert [a["id"] for a in source.take()] == ["a2"]
+    assert source.waiting() == 0 and source.left_behind()["unfinished_last_line"] == 0
+    other = tmp_path / "timed.jsonl"
+    other.write_text(line(id="a3", not_before_tape_ns=9).rstrip("\n"))
+    timed = TimedAnswers(other)
+    assert timed.waiting() == 1 and timed.left_behind()["source"]["unfinished_last_line"] == 1
+
+
+def test_every_answer_left_unread_after_a_read_error_is_counted_with_the_reason(tmp_path, monkeypatch):
+    path = tmp_path / "answers.jsonl"
+    path.write_text(line(id="a1"))
+    source = FileAnswers(path)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("paper_platform.answers.open", refuse, raising=False)
+    assert "unreadable" in source.take()[0]["_malformed"]
+    with path.open("a") as f:
+        f.write(line(id="a2") + line(id="a3"))
+    assert source.take() == []
+    behind = source.left_behind()
+    assert behind["bytes_after_offset"] == path.stat().st_size and "PermissionError" in behind["after_read_error"]
+    assert behind["complete_lines_not_taken"] is None and source.waiting() >= 1  # cannot count what it cannot read
+    monkeypatch.undo()
+    behind = source.left_behind()
+    assert behind["complete_lines_not_taken"] == 3 and "PermissionError" in behind["after_read_error"]
+    assert source.waiting() == 3
+
+
+def test_the_receipt_says_what_the_source_left_behind(tmp_path):
+    import hashlib
+    path = tmp_path / "answers.jsonl"
+    path.write_text(line(id="a1").rstrip("\n"))
+    s = bare_session(FileAnswers(path), [], decider=None, decided=dict(asked=0, take=0, skip=0, none=0), waited_ns=0,
+                     decider_hash=hashlib.sha256(), decider_mbo_window_s=None)
+    receipt = s.answers_receipt()
+    assert receipt["waiting_at_stop"] == 1 and receipt["left_behind"]["unfinished_last_line"] == 1

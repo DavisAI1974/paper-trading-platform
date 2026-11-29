@@ -159,6 +159,7 @@ class FileAnswers:
         self.offset = 0
         self.lines = 0
         self.unreadable = False
+        self.read_error = None
 
     def take(self, tape_ns=None):
         if self.unreadable:
@@ -168,7 +169,8 @@ class FileAnswers:
         except OSError as error:
             # Reported once, as a row the session journals; after that this source hands over nothing.
             self.unreadable = True
-            return [{"_malformed": f"unreadable: {type(error).__name__}: {error}", "line": ""}]
+            self.read_error = f"unreadable: {type(error).__name__}: {error}"
+            return [{"_malformed": self.read_error, "line": ""}]
 
     def _take(self):
         try:
@@ -191,6 +193,8 @@ class FileAnswers:
         for raw in data[:end].split(b"\n")[:-1]:
             self.lines += 1
             if not raw.strip():
+                # A blank line is an answer-sized gap in the file: it is handed over marked, never skipped.
+                taken.append({"_malformed": f"line {self.lines} is blank", "line": raw.decode("utf8", "replace")})
                 continue
             try:
                 taken.append(self._parse(raw))
@@ -213,8 +217,52 @@ class FileAnswers:
             return {"_malformed": f"line {self.lines} is not one JSON object", "line": text}
         return answer
 
+    def _rest(self):
+        """The bytes after the offset, b"" when there are none or no file, None when they cannot be read."""
+        try:
+            size = os.stat(self.path).st_size
+            if size <= self.offset:
+                return b""
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                return f.read(size - self.offset)
+        except FileNotFoundError:
+            return b""
+        except OSError:
+            return None
+
+    def _bytes_after_offset(self):
+        try:
+            return max(os.stat(self.path).st_size - self.offset, 0)
+        except OSError:
+            return 0
+
     def waiting(self):
-        return 0
+        """Lines in the file not yet taken: the complete ones and a last line with no newline (counted as one).
+
+        When the file cannot be read the lines cannot be counted: 1 if there are bytes past the offset, else 0;
+        `left_behind()` says so.
+        """
+        rest = self._rest()
+        if rest is None:
+            return 1 if self._bytes_after_offset() else 0
+        return rest.count(b"\n") + (1 if rest[rest.rfind(b"\n") + 1:] else 0)
+
+    def left_behind(self):
+        """What this source has not handed over, for the receipt when the run stops. Reads only."""
+        out = dict(bytes_after_offset=self._bytes_after_offset())
+        rest = self._rest()
+        if rest is None:
+            out.update(complete_lines_not_taken=None, unfinished_last_line=None,
+                       lines_not_counted="the file cannot be read")
+        else:
+            out.update(complete_lines_not_taken=rest.count(b"\n"),
+                       unfinished_last_line=1 if rest[rest.rfind(b"\n") + 1:] else 0)
+            if out["unfinished_last_line"]:
+                out["unfinished_reason"] = "the last line has no newline when the run stopped: it was never taken"
+        if self.unreadable:
+            out["after_read_error"] = self.read_error
+        return out
 
 
 class TimedAnswers:
@@ -257,4 +305,7 @@ class TimedAnswers:
         return out
 
     def waiting(self):
-        return len(self.held)
+        return len(self.held) + self.source.waiting()
+
+    def left_behind(self):
+        return dict(held_not_yet_due=len(self.held), source=self.source.left_behind())

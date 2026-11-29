@@ -1056,6 +1056,7 @@ class Session:
                     # answer can write a second row, so failure_rows is counted apart: the rows can exceed taken + asked.
                     rows_for_taken=self.answer_rows_taken, failure_rows=self.answer_failure_rows,
                     waiting_at_stop=self.answers.waiting() if self.answers is not None else 0,
+                    left_behind=self.answers.left_behind() if hasattr(self.answers, "left_behind") else None,
                     sha256=self.answers_hash.hexdigest(),
                     decider=dict(on=self.decider is not None, **self.decided, waited_ns=self.waited_ns,
                                  sha256=self.decider_hash.hexdigest(), mbo_window_s=self.decider_mbo_window_s),
