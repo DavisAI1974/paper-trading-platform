@@ -198,6 +198,11 @@ class PaperExecution:
         # own close stays a research signal and sends no order, as under the give-back.
         self.decider_call = False
         self.hold_hook = None
+        # Under decider_call each way of closing the platform knows is offered to the hook as an option: the rule's
+        # own written close (its signal, kept here as the last one seen for the trade; it sends no order) and the
+        # give-back (read, never armed, with the fraction of the give-back plan, a fifth, and no also_before_profit).
+        self.rule_closes = {}
+        self.decider_give_back = Fraction(1, 5)
         if exit_policy is not None and isinstance(exit_policy, dict) and "decider_call" in exit_policy:
             if exit_policy != {"decider_call": True} or run is None:
                 raise ValueError("the plan's decider_call exit is {\"decider_call\": true} alone, "
@@ -294,42 +299,115 @@ class PaperExecution:
         elif self.decider_call:
             self.ask_hold_calls(msg, reference, received)
 
+    OFFERED = ("rule_close", "give_back")
+
+    def _give_back_state(self, venue, key, held, quote, fraction, also_before_profit):
+        """The give-back's own arithmetic, as exit_on_give_back and the hold call's reading both use it."""
+        profit = venue.cash[key] + held * quote
+        peak = max(venue.peak.get(key, profit), profit)
+        venue.peak[key] = peak
+        armed = peak > 0 or also_before_profit
+        closes = armed and not (profit >= peak or profit > peak - fraction * abs(peak))
+        return profit, peak, armed, closes
+
+    @staticmethod
+    def _refusal(answer, offered):
+        """Why a hold call's answer is refused, or None. The answer: action, picked, options (see ask_hold_calls)."""
+        if not isinstance(answer, dict) or answer.get("action") not in ("stay", "close"):
+            return "the answer is not {\"action\": \"stay\" or \"close\", \"picked\", \"options\"}"
+        options = answer.get("options")
+        if not isinstance(options, list) or not options:
+            return "the answer holds no options list"
+        names = []
+        for entry in options:
+            if not isinstance(entry, dict):
+                return "an option is not a mapping"
+            name, says, disposition = entry.get("name"), entry.get("says"), entry.get("disposition")
+            if not isinstance(name, str) or not name or name in names:
+                return "an option has no name or a name given twice"
+            names.append(name)
+            if says not in ("close", "stay", "no reading"):
+                return f"option {name}: says is close, stay or no reading"
+            if not (disposition == "picked" or (isinstance(disposition, str) and disposition.startswith("not picked: ")
+                                                 and len(disposition) > len("not picked: "))):
+                return f"option {name}: disposition is picked or not picked: <why>"
+            if not isinstance(entry.get("read"), list) or not isinstance(entry.get("reason"), str):
+                return f"option {name}: read is a list of columns and reason a text"
+        for name in offered:
+            if name not in names:
+                return f"the option {name} the question offered has no entry and no disposition"
+        picked = [e for e in options if e["disposition"] == "picked"]
+        if answer["action"] == "stay":
+            if answer.get("picked") is not None or picked:
+                return "a stay picks no option"
+            return None
+        if not isinstance(answer.get("picked"), str) or answer["picked"] not in names:
+            return "a close names a picked option that is in options"
+        if len(picked) != 1 or picked[0]["name"] != answer["picked"] or picked[0]["says"] != "close":
+            return "the picked option is the one entry with disposition picked and it says close"
+        if not picked[0]["reason"]:
+            return "the picked option gives its reason"
+        return None
+
     def ask_hold_calls(self, msg, reference, received):
         """Under exit.decider_call: ask the hold call at this message, for each trade that holds a contract.
 
-        Where the give-back is evaluated, on the same message's own book. A trade with an order working is not
-        asked. The question holds what the platform knows at this message and nothing of the trade's profit: the
-        rule, the trade id, long or short, the contracts held, the message's received time and reference, the best
-        bid and the best offer. The hook answers {"action": "stay"} (nothing is sent) or {"action": "close",
-        "reason": text} with, optionally, "read": what the call read. A close sends the give-back's own order: it
-        crosses for the contracts held at this message's time, journaled with exit_policy "decider call". With no
-        hook set nothing is asked and nothing is closed.
+        Where the give-back is evaluated, on the same message's own book. The question holds what the platform
+        knows at this message: the rule, the trade id, long or short, the contracts held, the message's received
+        time and reference, the best bid and the best offer, and the reading of each way of closing the platform
+        knows: `rule_close` (whether the trade's own rule has signalled its written close, with that signal's
+        reason and received time) and `give_back` (the give-back's open profit, its highest, and whether it would
+        close now; a reading, it sends no order). The hook answers {"action": "stay" or "close", "picked": the
+        name of the option the close rests on or None, "options": one entry for every option it considered, each
+        name, says (close, stay, no reading), disposition ("picked" or "not picked: why"), read, reason}. Every
+        option the question offered has an entry. An answer that fails that is refused and the trade stays. Every
+        call is journaled as a "hold call" row with its whole options list: a stay, a close (which also sends the
+        give-back's own crossing order, journaled with exit_policy "decider call"), a refusal, and a trade not
+        asked because an order is working or there is no quote. With no hook set nothing is asked, journaled or
+        closed.
         """
         if self.hold_hook is None:
             return
         for rule, venue in self.venues.items():
             for key in sorted(venue.holding):
                 held = venue.inventory[key]
-                quote = msg["best_bid"] if held > 0 else msg["best_ask"]
-                if not held or quote is None or venue.active_orders.get(key):
+                if not held:
                     continue
+                quote = msg["best_bid"] if held > 0 else msg["best_ask"]
+                row = dict(rule=rule, trade_id=key, received=received, reference=list(reference),
+                           bid=msg["best_bid"], ask=msg["best_ask"])
+                if quote is None or venue.active_orders.get(key):
+                    venue.emit("hold call", **row, outcome="not asked", picked=None, options=[],
+                               reason=("an order is working for this trade" if quote is not None
+                                       else "no quote on the side the contracts would close at"))
+                    continue
+                profit, peak, armed, closes = self._give_back_state(venue, key, held, quote, self.decider_give_back,
+                                                                    False)
+                signal = self.rule_closes.get((rule, key))
                 question = dict(rule=rule, trade_id=key, side="long" if held > 0 else "short", contracts=abs(held),
                                 received=received, reference=list(reference), best_bid=msg["best_bid"],
-                                best_offer=msg["best_ask"])
+                                best_offer=msg["best_ask"],
+                                rule_close=dict(signalled=signal is not None,
+                                                reason=signal and signal["reason"],
+                                                received=signal and signal["received"]),
+                                give_back=dict(fraction=str(self.decider_give_back), open_profit=profit,
+                                               highest_open_profit=peak, armed=armed, would_close=closes))
                 answer = self.hold_hook(question)
-                if not isinstance(answer, dict) or answer.get("action") not in ("stay", "close"):
-                    raise ValueError("the hold call answers {\"action\": \"stay\"} or {\"action\": \"close\", "
-                                     "\"reason\": text}")
+                why = self._refusal(answer, self.OFFERED)
+                if why is not None:
+                    venue.emit("hold call", **row, outcome="refused", picked=None, reason=why, question=question,
+                               answer=answer if isinstance(answer, dict) else repr(answer), options=[])
+                    continue
+                venue.emit("hold call", **row, outcome=answer["action"], picked=answer["picked"],
+                           options=answer["options"], question=question)
                 if answer["action"] == "stay":
                     continue
-                if not isinstance(answer.get("reason"), str) or not answer["reason"]:
-                    raise ValueError("a close answer of the hold call gives its reason")
+                chosen = next(e for e in answer["options"] if e["disposition"] == "picked")
                 venue.exit_attempts[key] += 1
                 event = dict(rule=rule, trade_id=key, action="close", received=received, reference=reference,
                              bid=msg["best_bid"], ask=msg["best_ask"], side="buy" if held > 0 else "sell",
-                             exit_policy="decider call", reason=answer["reason"])
-                if "read" in answer:
-                    event["hold_call_read"] = answer["read"]
+                             exit_policy="decider call", reason=chosen["reason"], picked=answer["picked"],
+                             options=answer["options"], hold_call_read=chosen["read"])
                 venue.submit(event, {"style": "cross", "offset_ticks": 0}, abs(held),
                              f"{self.run}-holdcall-{rule}-{key}-{venue.exit_attempts[key]}")
 
@@ -350,12 +428,9 @@ class PaperExecution:
                 quote = msg["best_bid"] if held > 0 else msg["best_ask"]
                 if quote is None or venue.active_orders.get(key):
                     continue
-                profit = venue.cash[key] + held * quote
-                peak = max(venue.peak.get(key, profit), profit)
-                venue.peak[key] = peak
-                if peak <= 0 and not self.also_before_profit:
-                    continue
-                if profit >= peak or profit > peak - self.give_back * abs(peak):
+                profit, peak, armed, closes = self._give_back_state(venue, key, held, quote, self.give_back,
+                                                                    self.also_before_profit)
+                if not closes:
                     continue
                 venue.exit_attempts[key] += 1
                 event = dict(rule=rule, trade_id=key, action="close", received=received, reference=reference,
@@ -374,6 +449,10 @@ class PaperExecution:
             # Under the give-back exit a rule's own close stays a research signal in the journal and sends no
             # order: the paper trade is closed by the give-back. The end of the trade day and every
             # administrative close still close it.
+            if self.decider_call:
+                # Kept as the reading of one option the hold call is offered (rule_close); it sends no order.
+                self.rule_closes[(parent, signal.get("trade_id"))] = dict(reason=signal["reason"],
+                                                                          received=signal.get("received"))
             return
         if parent in self.venues:
             if signal["action"] == "exit":

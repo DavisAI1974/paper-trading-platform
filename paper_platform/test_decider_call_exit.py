@@ -102,6 +102,26 @@ def _message(received, action, order_change, reference_index, side="B", price=_B
                          size=5, price=price, order_id=7, flags=128, sequence=reference_index))
 
 
+# CHECK DEVICES, named as devices (they are not deciders and decide nothing about a market): they answer in the
+# hold call's shape, one entry for every option the question offered.
+def _options(says, picked=None, extra=()):
+    rows = [dict(name=n, says=says.get(n, "no reading"), read=["col"], reason=f"device reason for {n}",
+                 disposition="picked" if n == picked else "not picked: device, " + ("it says stay" if says.get(n) != "close"
+                                                                                     else "another option was picked"))
+            for n in ("rule_close", "give_back")]
+    return rows + list(extra)
+
+
+def always_stay(q):
+    """DEVICE: stays at every call, every option recorded not picked."""
+    return dict(action="stay", picked=None, options=_options({}))
+
+
+def close_at_first_call(q):
+    """DEVICE: closes at the first call it is asked, resting the close on the give-back option."""
+    return dict(action="close", picked="give_back", options=_options({"give_back": "close"}, picked="give_back"))
+
+
 def _held(plan=_CALL, hook=None, long=True):
     if _BID is None:
         pytest.skip("the kept tick is not in markets-data")
@@ -132,25 +152,28 @@ def test_no_hook_set_no_call_and_no_close():
     assert len(rows) == n and venue.inventory["t1"] == 1
 
 
-def test_a_stay_answer_sends_nothing_and_the_question_holds_only_what_the_platform_knows():
+def test_a_stay_answer_sends_no_order_and_the_question_holds_what_the_platform_knows():
     asked = []
-    ex, venue, rows = _held(hook=lambda q: asked.append(q) or dict(action="stay"))
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or always_stay(q))
     n = len(rows)
     _next(ex)
-    assert len(rows) == n and venue.inventory["t1"] == 1
+    assert [k for k, f in rows[n:]] == ["hold call"] and venue.inventory["t1"] == 1
     assert asked == [dict(rule="CL01", trade_id="t1", side="long", contracts=1, received=_R + 1000,
-                          reference=[_REF[0], 2], best_bid=_BID, best_offer=_ASK)]
+                          reference=[_REF[0], 2], best_bid=_BID, best_offer=_ASK,
+                          rule_close=dict(signalled=False, reason=None, received=None),
+                          give_back=dict(fraction="1/5", open_profit=_BID - _ASK, highest_open_profit=_BID - _ASK,
+                                         armed=_BID - _ASK > 0, would_close=False))]
 
 
 def test_a_close_answer_crosses_for_the_contracts_held_at_that_messages_time_and_book():
-    ex, venue, rows = _held(hook=lambda q: dict(action="close", reason="a stand-in reason", read=["col"]))
+    ex, venue, rows = _held(hook=close_at_first_call)
     n = len(rows)
     _next(ex)
     new = rows[n:]
     order = [f for k, f in new if k == "paper order"]
     assert len(order) == 1
     o = order[0]
-    assert o["exit_policy"] == "decider call" and o["reason"] == "a stand-in reason" and o["hold_call_read"] == ["col"]
+    assert o["exit_policy"] == "decider call" and o["reason"] == "device reason for give_back" and o["hold_call_read"] == ["col"] and o["picked"] == "give_back"
     assert o["action"] == "close" and o["order_side"] == "sell" and o["quantity"] == 1 and o["placement"] == "cross"
     assert o["received"] == _R + 1000 and o["reference"] == (_REF[0], 2) and o["order_id"].startswith("r-holdcall-CL01-t1-")
     fills = [f for k, f in new if k == "fill"]
@@ -160,7 +183,7 @@ def test_a_close_answer_crosses_for_the_contracts_held_at_that_messages_time_and
 
 def test_a_short_is_asked_with_the_offer_side_and_a_trade_with_an_order_working_is_not_asked():
     asked = []
-    ex, venue, rows = _held(hook=lambda q: asked.append(q) or dict(action="stay"), long=False)
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or always_stay(q), long=False)
     _next(ex)
     assert asked[0]["side"] == "short" and asked[0]["contracts"] == 1
     venue.active_orders["t1"] = {"working"}
@@ -168,11 +191,24 @@ def test_a_short_is_asked_with_the_offer_side_and_a_trade_with_an_order_working_
     assert len(asked) == 1
 
 
-def test_a_malformed_answer_is_refused():
-    for bad in (None, dict(action="close"), dict(action="buy"), dict(action="close", reason="")):
+def test_a_malformed_answer_is_refused_journaled_and_the_trade_stays():
+    good = close_at_first_call({})
+    bads = [None, dict(action="close"), dict(action="buy"), dict(action="close", reason="x"),
+            dict(good, options=[e for e in good["options"] if e["name"] != "rule_close"]),  # an offered option missing
+            dict(good, picked="nothing"), dict(good, picked="rule_close"),
+            dict(good, options=[dict(e, disposition="picked") for e in good["options"]]),
+            dict(good, options=[dict(e, disposition="not picked: x") for e in good["options"]]),
+            dict(good, options=[dict(e, disposition="not picked") for e in good["options"]]),
+            dict(good, options=[dict(e, says="stay") if e["name"] == "give_back" else e for e in good["options"]]),
+            dict(always_stay({}), picked="give_back")]
+    for bad in bads:
         ex, venue, rows = _held(hook=lambda q, bad=bad: bad)
-        with pytest.raises(ValueError):
-            _next(ex)
+        n = len(rows)
+        _next(ex)
+        new = rows[n:]
+        assert [k for k, f in new] == ["hold call"], bad
+        assert new[0][1]["outcome"] == "refused" and new[0][1]["reason"], bad
+        assert venue.inventory["t1"] == 1 and not venue.active_orders.get("t1")
 
 
 def test_under_the_giveback_plan_the_hook_is_never_asked():
@@ -188,3 +224,95 @@ def test_the_waiting_in_the_hook_is_counted_as_the_deciders_waiting_is():
     s.waited_ns = 0
     got = s._timed_hold_call(lambda q: dict(action="stay", q=q))({"a": 1})
     assert got == dict(action="stay", q={"a": 1}) and s.waited_ns > 0
+
+
+# ---- the seam carries a set of options (ticket 50, P2 a to d)
+
+def test_a_the_question_reads_the_rule_close_and_the_give_back_and_sends_nothing():
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or always_stay(q))
+    ex.instructions(_close(received=_R))  # a generator: nothing happens until it is walked
+    assert list(ex.instructions(_close(received=_R + 5, reason="the rule's own close"))) == []
+    _next(ex)
+    q = asked[0]
+    assert q["rule_close"] == dict(signalled=True, reason="the rule's own close", received=_R + 5)
+    # the give-back's own arithmetic: cash paid at the offer, the contract valued at the bid, no mid
+    assert q["give_back"]["open_profit"] == (-_ASK) + _BID and q["give_back"]["highest_open_profit"] == q["give_back"]["open_profit"]
+    assert q["give_back"]["would_close"] is False
+    assert venue.inventory["t1"] == 1 and not any(k in ("paper order", "fill") for k, f in rows)
+
+
+def test_a_the_give_back_reading_follows_a_fall_from_the_highest_as_exit_on_give_back_does():
+    # change: the position is bought at 0 cash paid (a stand-in) so that the open profit is the bid, then the bid falls
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or always_stay(q))
+    venue.cash["t1"] = -(_BID - 1000)  # a stand-in cost, 1000 below the bid: highest open profit 1000 at this bid
+    _next(ex)
+    assert asked[-1]["give_back"]["highest_open_profit"] == 1000 and asked[-1]["give_back"]["would_close"] is False
+    venue.peak["t1"] = 10000  # a stand-in highest: the open profit 1000 is far below it
+    _next(ex)
+    assert asked[-1]["give_back"]["would_close"] is True and asked[-1]["give_back"]["armed"] is True
+    assert venue.inventory["t1"] == 1  # a reading sends no order
+
+
+def test_b_the_answer_names_its_options_and_a_close_rests_on_a_picked_one():
+    ex, venue, rows = _held(hook=close_at_first_call)
+    n = len(rows)
+    _next(ex)
+    call = [f for k, f in rows[n:] if k == "hold call"]
+    assert len(call) == 1 and call[0]["outcome"] == "close" and call[0]["picked"] == "give_back"
+    assert [(e["name"], e["says"], e["disposition"][:10]) for e in call[0]["options"]] == [
+        ("rule_close", "no reading", "not picked"), ("give_back", "close", "picked")]
+
+
+def test_c_every_call_is_journaled_with_its_whole_options_list():
+    # a stay
+    ex, venue, rows = _held(hook=always_stay)
+    n = len(rows)
+    _next(ex)
+    stay = [f for k, f in rows[n:] if k == "hold call"]
+    assert len(stay) == 1 and stay[0]["outcome"] == "stay" and stay[0]["picked"] is None
+    assert [e["name"] for e in stay[0]["options"]] == ["rule_close", "give_back"]
+    assert all(e["disposition"].startswith("not picked: ") for e in stay[0]["options"])
+    # a trade not asked because an order is working
+    venue.active_orders["t1"] = {"working"}
+    n = len(rows)
+    _next(ex)
+    skipped = [f for k, f in rows[n:] if k == "hold call"]
+    assert len(skipped) == 1 and skipped[0]["outcome"] == "not asked" and "order is working" in skipped[0]["reason"]
+    # a close journals the call and its order
+    ex, venue, rows = _held(hook=close_at_first_call)
+    n = len(rows)
+    _next(ex)
+    order = [f for k, f in rows[n:] if k == "paper order"][0]
+    assert order["picked"] == "give_back" and [e["name"] for e in order["options"]] == ["rule_close", "give_back"]
+
+
+def test_d_nothing_closes_under_the_decider_call_but_a_picked_option_the_end_and_the_administrative_closes():
+    # a rule's own close and the give-back's would-close are readings: with the always-stay device no order goes
+    ex, venue, rows = _held(hook=always_stay)
+    list(ex.instructions(_close(received=_R)))
+    venue.peak["t1"] = 10 ** 9  # a stand-in highest, so that the give-back would close
+    _next(ex)
+    assert not [k for k, f in rows if k in ("paper order", "fill")] and venue.inventory["t1"] == 1
+    # the give-back plan arms the give-back as before and asks no hook; a plan with no exit sends a rule's own order
+    ex, venue, rows = _held(plan=_GIVEBACK, hook=always_stay)
+    assert ex.give_back is not None and ex.decider_call is False and ex.rule_closes == {}
+    list(ex.instructions(_close()))
+    assert ex.rule_closes == {}
+    assert list(_make(_PLANS / "ngx3-12be6ea6e40347def5f574b1c2f36093bba99200.json").instructions(_close()))
+    # the end of the stretch and an administrative close still close
+    ex = _make(_CALL)
+    assert list(ex.instructions(_close(reason="trade day ended")))
+    assert list(ex.instructions(_close(trade_data=False)))
+
+
+def test_c_the_journal_rows_of_fifty_messages_with_the_always_stay_device_are_one_per_trade_per_message():
+    # STAND-IN, named: fifty messages on the kept tick's own book (one message wrapper, fifty reference indexes),
+    # one trade held throughout. The count is the journal's size per held trade for 50 rows.
+    ex, venue, rows = _held(hook=always_stay)
+    n = len(rows)
+    for i in range(50):
+        same = dict(old=(_BID, 5, "B", 0), new=(_BID, 5, "B", 0))
+        ex.market(_message(_R + 1000 + i, "M", same, 2 + i))
+    assert [k for k, f in rows[n:]] == ["hold call"] * 50
