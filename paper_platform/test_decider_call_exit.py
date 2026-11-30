@@ -195,6 +195,7 @@ def test_a_malformed_answer_is_refused_journaled_and_the_trade_stays():
     good = close_at_first_call({})
     bads = [None, dict(action="close"), dict(action="buy"), dict(action="close", reason="x"),
             dict(good, options=[e for e in good["options"] if e["name"] != "rule_close"]),  # an offered option missing
+            dict(good, options=[dict(e, reason="") if e["name"] == "give_back" else e for e in good["options"]]),
             dict(good, picked="nothing"), dict(good, picked="rule_close"),
             dict(good, options=[dict(e, disposition="picked") for e in good["options"]]),
             dict(good, options=[dict(e, disposition="not picked: x") for e in good["options"]]),
