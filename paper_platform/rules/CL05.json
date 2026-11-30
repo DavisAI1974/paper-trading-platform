@@ -4,5 +4,14 @@
   "role": "entry",
   "source": "https://github.com/DavisAI1974/markets-data/blob/46199c5f4af03fde341535a7aff6a0396300cc73/tasks/family-research-20261022/research-union-current/strategy-20261123-claude/VERSIONS.md",
   "evidence": "https://github.com/DavisAI1974/markets-data/blob/46199c5f4af03fde341535a7aff6a0396300cc73/tasks/family-research-20261022/research-union-current/strategy-20261123-claude/EVIDENCE.md",
-  "specification": "## CL05 (v2). A trade leg's first step with the exhaustion line on its side\n\n- WHEN: the first step of a move in the prints.\n- TRIGGER: a trade leg makes its first step (the print that steps away), AND at that tick at least one of the two\n  quotes is no longer where it stood at the leg's first trade (so it is not the print going back and forth between\n  the bid and the offer), AND the exhaustion line is on the leg's side.\n- DECIDED AT: the end of the exchange event of that print. No trade if the leg has already ended by then.\n- SIDE: BUY for a leg up. SELL for a leg down.\n- CLOSES: at the print that ends the leg. RIGHT if the leg took a second step first; WRONG if it ended first.\n- OPENS AGAIN: at the next trade leg's first step.\n- READS: `calc-leg_peaks-facts`, `calc-research_columns` (`exhaustion_20s`), the rows.\n- BEHIND IT: counted for the line (the paper's finding 3); it read the other way for legs up on trade day Oct 3.\n  The condition on the quotes at the first step is not counted."
+  "specification": "## CL05 (v2). A trade leg's first step with the exhaustion line on its side\n\n- WHEN: the first step of a move in the prints.\n- TRIGGER: a trade leg makes its first step (the print that steps away), AND at that tick at least one of the two\n  quotes is no longer where it stood at the leg's first trade (so it is not the print going back and forth between\n  the bid and the offer), AND the exhaustion line is on the leg's side.\n- DECIDED AT: the end of the exchange event of that print. No trade if the leg has already ended by then.\n- SIDE: BUY for a leg up. SELL for a leg down.\n- CLOSES: at the print that ends the leg. RIGHT if the leg took a second step first; WRONG if it ended first.\n- OPENS AGAIN: at the next trade leg's first step.\n- READS: `calc-leg_peaks-facts`, `calc-research_columns` (`exhaustion_20s`), the rows.\n- BEHIND IT: counted for the line (the paper's finding 3); it read the other way for legs up on trade day Oct 3.\n  The condition on the quotes at the first step is not counted.",
+  "logic_version": "v2+file (2026-11-30): the rule's logic is written in this file as the named facts of paper_platform/cl_facts.py (it was code only: claude_rules.py / unsided_print_rules.py, which stay as the reference); the specification above is word for word as it was",
+  "arms_on": "first_print_step_with_quote_change_and_same_side_exhaustion",
+  "side": "with_the_fact",
+  "identity": "$identity",
+  "reason": "first print step with a quote change and same-side exhaustion",
+  "conditions": {"leg": "$leg"},
+  "fires_at": "end_of_exchange_event",
+  "fires_when": ["not_in_settlement", "leg_stands"],
+  "closes_when": ["standing_facts_lost"]
 }

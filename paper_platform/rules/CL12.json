@@ -4,5 +4,14 @@
   "role": "entry",
   "source": "https://github.com/DavisAI1974/markets-data/blob/46199c5f4af03fde341535a7aff6a0396300cc73/tasks/family-research-20261022/research-union-current/strategy-20261123-claude/VERSIONS.md",
   "evidence": "https://github.com/DavisAI1974/markets-data/blob/46199c5f4af03fde341535a7aff6a0396300cc73/tasks/family-research-20261022/research-union-current/strategy-20261123-claude/EVIDENCE.md",
-  "specification": "## CL12 (v2). The reloaded level\n\n- WHEN: the middle of a move, into the turn.\n- TRIGGER: an order at the best offer is traded against and straight after shows the same size or more (size was\n  put back). The FIRST time on that order. (Mirror: an order at the best bid.)\n- DECIDED AT: the end of that exchange event. No trade if that order has already left by then.\n- SIDE: SELL when an offer is reloaded. BUY when a bid is. (Against the push.)\n- CLOSES WHEN RIGHT: at the first step AWAY from that level by either quote (down for a reloaded offer).\n- CLOSES WHEN WRONG: when that order leaves by fill, or the level empties and the quote steps through it.\n- CLOSES, NEITHER: when that order is cancelled (the one reloading has gone).\n- OPENS AGAIN: at the first reload on another order.\n- READS: `calc-refills-facts`, the rows.\n- BEHIND IT: no count."
+  "specification": "## CL12 (v2). The reloaded level\n\n- WHEN: the middle of a move, into the turn.\n- TRIGGER: an order at the best offer is traded against and straight after shows the same size or more (size was\n  put back). The FIRST time on that order. (Mirror: an order at the best bid.)\n- DECIDED AT: the end of that exchange event. No trade if that order has already left by then.\n- SIDE: SELL when an offer is reloaded. BUY when a bid is. (Against the push.)\n- CLOSES WHEN RIGHT: at the first step AWAY from that level by either quote (down for a reloaded offer).\n- CLOSES WHEN WRONG: when that order leaves by fill, or the level empties and the quote steps through it.\n- CLOSES, NEITHER: when that order is cancelled (the one reloading has gone).\n- OPENS AGAIN: at the first reload on another order.\n- READS: `calc-refills-facts`, the rows.\n- BEHIND IT: no count.",
+  "logic_version": "v2+file (2026-11-30): the rule's logic is written in this file as the named facts of paper_platform/cl_facts.py (it was code only: claude_rules.py / unsided_print_rules.py, which stay as the reference); the specification above is word for word as it was",
+  "arms_on": "reload_of_a_resting_order_same_size_or_larger",
+  "side": "against_the_fact",
+  "identity": "$identity",
+  "reason": "first same-size or larger reload",
+  "conditions": {"order": "$order", "quote": "$quote", "price": "$price"},
+  "fires_at": "end_of_exchange_event",
+  "fires_when": ["not_in_settlement", "order_not_gone"],
+  "closes_when": ["reloaded_order_left_the_book", "quote_stepped_away_from_the_reload", "quote_stepped_through_the_reloaded_level"]
 }
