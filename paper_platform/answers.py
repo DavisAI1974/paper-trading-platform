@@ -106,7 +106,8 @@ class MailboxDecider:
     with the reason. It builds no packet and no brief.
     """
 
-    def __init__(self, folder, timeout_s, poll_s=0.5, *, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, folder, timeout_s, poll_s=0.5, *, clock=time.monotonic, sleep=time.sleep, wall=time.time_ns):
+        self.wall = wall
         self.folder = Path(folder)
         self.timeout_s = timeout_s
         self.poll_s = poll_s
@@ -135,7 +136,14 @@ class MailboxDecider:
                     return answer if reason is None else dict(
                         no_answer(sequence, reason), received=answer if isinstance(answer, dict) else None)
             if self.clock() >= deadline:
-                return no_answer(sequence, unreadable or f"no answer within {self.timeout_s} seconds")
+                reason = unreadable or f"no answer within {self.timeout_s} seconds"
+                # The question is closed: a small file says so, with the wall time, so an answer that comes later is told apart
+                # (the carrier lists it apart; nothing here reads it). Written whole, moved into place.
+                closed = box / "closed.json.part"
+                closed.write_text(json.dumps(dict(closed_at_wall_ns=self.wall(), waited_s=self.timeout_s, reason=reason),
+                                             sort_keys=True), encoding="utf8")
+                os.replace(closed, box / "closed.json")
+                return no_answer(sequence, reason)
             self.sleep(self.poll_s)
 
 
