@@ -317,3 +317,66 @@ def test_c_the_journal_rows_of_fifty_messages_with_the_always_stay_device_are_on
         same = dict(old=(_BID, 5, "B", 0), new=(_BID, 5, "B", 0))
         ex.market(_message(_R + 1000 + i, "M", same, 2 + i))
     assert [k for k, f in rows[n:]] == ["hold call"] * 50
+
+
+# ---- P6 (run 464): the question carries every offered entry's reading (ticket 50)
+# The tick is the same real kept tick as above. CHECK DEVICES, named as devices: a readings hook that offers two entries by name
+# (it reads nothing of a market) and answers in the hold call's shape.
+def _offered():
+    return [dict(name=n, label=n.upper(), says="stay", reason=f"device reading of {n}", read=["col"], reading=dict(x=i))
+            for i, n in enumerate(("extra_a", "extra_b"))]
+
+
+def _answer_with(says_extra="stay", drop=None, picked=None):
+    extra = [dict(e, disposition="not picked: device") for e in _offered() if e["name"] != drop]
+    return dict(action="stay", picked=None, options=_options({}, extra=extra))
+
+
+def test_p6_the_question_holds_every_offered_entrys_reading_and_the_row_records_it_with_the_answers_dispositions():
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or _answer_with())
+    ex.readings_hook = lambda q: _offered()
+    n = len(rows)
+    _next(ex)
+    q = asked[0]
+    assert q["offered"] == _offered() and "rule_close" in q and "give_back" in q
+    call = [f for k, f in rows[n:] if k == "hold call"]
+    assert len(call) == 1 and call[0]["outcome"] == "stay"
+    assert call[0]["question"]["offered"] == _offered()
+    assert [e["name"] for e in call[0]["options"]] == ["rule_close", "give_back", "extra_a", "extra_b"]
+    assert all(e["disposition"].startswith("not picked: ") for e in call[0]["options"])
+
+
+def test_p6_an_answer_missing_one_offered_entry_is_refused_and_the_trade_stays():
+    ex, venue, rows = _held(hook=lambda q: _answer_with(drop="extra_b"))
+    ex.readings_hook = lambda q: _offered()
+    n = len(rows)
+    _next(ex)
+    new = rows[n:]
+    assert [k for k, f in new] == ["hold call"] and new[0][1]["outcome"] == "refused" and "extra_b" in new[0][1]["reason"]
+    assert venue.inventory["t1"] == 1
+
+
+def test_p6_a_readings_hook_that_names_an_entry_twice_or_a_platform_entry_is_refused_not_asked():
+    for bad in ([dict(_offered()[0]), dict(_offered()[0])], [dict(_offered()[0], name="give_back")], [{"label": "no name"}], "no"):
+        asked = []
+        ex, venue, rows = _held(hook=lambda q: asked.append(q) or _answer_with())
+        ex.readings_hook = lambda q, bad=bad: bad
+        n = len(rows)
+        _next(ex)
+        assert asked == [] and [k for k, f in rows[n:]] == ["hold call"] and rows[n][1]["outcome"] == "refused", bad
+        assert venue.inventory["t1"] == 1
+
+
+def test_p6_with_no_readings_hook_the_question_and_the_row_are_as_before():
+    asked = []
+    ex, venue, rows = _held(hook=lambda q: asked.append(q) or always_stay(q))
+    n = len(rows)
+    _next(ex)
+    assert "offered" not in asked[0] and "offered" not in [f for k, f in rows[n:]][0]["question"]
+
+
+def test_p6_a_session_with_a_readings_hook_needs_a_hold_call():
+    from paper_platform.session import Session
+    import inspect
+    assert "hold_readings" in inspect.signature(Session.__init__).parameters

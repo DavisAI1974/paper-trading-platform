@@ -198,6 +198,9 @@ class PaperExecution:
         # own close stays a research signal and sends no order, as under the give-back.
         self.decider_call = False
         self.hold_hook = None
+        # P6: the session's owner may also give a readings hook: asked with the question, it returns the readings of the further
+        # options it offers (each {name, ...}); they ride in the question as `offered` and the answer must have an entry for each.
+        self.readings_hook = None
         # Under decider_call each way of closing the platform knows is offered to the hook as an option: the rule's
         # own written close (its signal, kept here as the last one seen for the trade; it sends no order) and the
         # give-back (read, never armed, with the fraction of the give-back plan, a fifth, and no also_before_profit).
@@ -392,8 +395,22 @@ class PaperExecution:
                                                 received=signal and signal["received"]),
                                 give_back=dict(fraction=str(self.decider_give_back), open_profit=profit,
                                                highest_open_profit=peak, armed=armed, would_close=closes))
-                answer = self.hold_hook(question)
-                why = self._refusal(answer, self.OFFERED)
+                offered = list(self.OFFERED)
+                why = None
+                if self.readings_hook is not None:
+                    extra = self.readings_hook(question)
+                    names = [e.get("name") if isinstance(e, dict) else None for e in extra] if isinstance(extra, list) else None
+                    if (names is None or any(not isinstance(n, str) or not n or n in self.OFFERED for n in names)
+                            or len(set(names)) != len(names)):
+                        why = "the readings hook's offered entries are not a list of named entries, each name once and not a platform entry"
+                    else:
+                        question["offered"] = extra
+                        offered += names
+                if why is None:
+                    answer = self.hold_hook(question)
+                    why = self._refusal(answer, offered)
+                else:
+                    answer = None
                 if why is not None:
                     venue.emit("hold call", **row, outcome="refused", picked=None, reason=why, question=question,
                                answer=answer if isinstance(answer, dict) else repr(answer), options=[])

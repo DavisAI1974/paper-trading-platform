@@ -211,6 +211,9 @@ class Session:
         # hold_call: a function the session's owner gives, asked inside the step under a plan whose exit is
         # decider_call (paper_execution.ask_hold_calls). None = no call is asked and no trade is closed by it.
         hold_call=None,
+        # hold_readings: optional, with hold_call: asked with each question, it returns the readings of the further options the owner
+        # offers (paper_execution.ask_hold_calls); they ride in the question and the answer must have an entry for each.
+        hold_readings=None,
         # source: an object with `.messages()` (one message dict at a time, as HistoricalFeed makes them) and `.sources`
         # (the list the journal's start row names as the inputs). None = the tape's feed, as before.
         # no_clock_stop: True lifts the 5.75-hour wall-clock stop for a run whose tape is not on the wall clock.
@@ -265,6 +268,8 @@ class Session:
             raise ValueError("receipt replay must run at the original platform commit")
         catalogue_rules = catalogue()
         self.rules = {key: catalogue_rules[key] for key in self.market["rules"]}
+        if hold_readings is not None and hold_call is None:
+            raise ValueError("a readings hook needs a hold call")
         self.execution = None
         if execution_plan is not None:
             from .paper_execution import PaperExecution
@@ -273,6 +278,8 @@ class Session:
                 if not self.execution.decider_call:
                     raise ValueError("a hold call is asked only under a plan whose exit is decider_call")
                 self.execution.hold_hook = self._timed_hold_call(hold_call)
+                if hold_readings is not None:
+                    self.execution.readings_hook = self._timed_hold_call(hold_readings)
         elif hold_call is not None:
             raise ValueError("a hold call needs an execution plan whose exit is decider_call")
         self.rule_commits = {
