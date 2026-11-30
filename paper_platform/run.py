@@ -17,11 +17,12 @@ import time
 from urllib.parse import urlsplit
 
 import requests
-from .answers import FileAnswers, GoRefused, read_go
+from .answers import FileAnswers, GoRefused, MailboxDecider, read_go
 from .api import wire
 from .causal_gate import PreflightDeadline
 from .journal_publication import GitJournal
 from .session import Session, git
+from .trial import mailbox_used
 from .run_clock import CLOCK_STOPS, LIMIT_SECONDS, run_start_ns
 from root.calendar import trade_day_bounds
 
@@ -249,6 +250,14 @@ def main():
     p.add_argument("--keep-tape-pace", action="store_true")
     # A local file that something else appends answers to while the run goes (answers.py). Switched off without it.
     p.add_argument("--answers", type=Path)
+    # The gate of a trial (trial.py), the same three flags and the same meaning: a folder through which a decider
+    # answers take or skip at each opening signal. Switched off without --decider-mailbox: with none of the three a run
+    # is what it was before they existed.
+    p.add_argument("--decider-mailbox", type=Path,
+                   help="a folder through which a decider answers take or skip at each opening signal")
+    p.add_argument("--decider-timeout-s", type=float, default=600)
+    p.add_argument("--decider-mbo-window-s", type=float,
+                   help="seconds of raw MBO messages the decider's question carries (default: the dipole line's width)")
     # The go file (written by the main session on Greg's word). Every mode of this entry reads a tape or a feed.
     p.add_argument("--go", type=Path)
     # run_live starts this entry on the live capture under its own go: it names itself here so the one go file
@@ -262,6 +271,12 @@ def main():
         p.error("--graph-follower and --graph-data are given together")
     if args.answers and args.replay_receipt:
         p.error("a receipt replay takes no answers: it follows the original run's recorded rows")
+    if args.decider_mailbox and args.replay_receipt:
+        p.error("a receipt replay takes no decider: it follows the original run's recorded rows")
+    if args.decider_timeout_s <= 0:
+        p.error("the decider's timeout is a positive number of seconds")
+    if args.decider_mbo_window_s is not None and (args.decider_mbo_window_s <= 0 or not args.decider_mailbox):
+        p.error("--decider-mbo-window-s is a positive number of seconds and needs --decider-mailbox")
     if args.stop_after_minutes is not None and args.stop_after_minutes <= 0:
         p.error("the stop of a short test must be a positive number of minutes")
     if args.start_after_minutes is not None and (
@@ -278,13 +293,18 @@ def main():
         p.error("Greg must start this run")
     try:  # before the phone page, the data folder, the tape or the feed is touched
         go = read_go(args.go, args.go_program, dict(
-            trade_day=args.trade_day.isoformat(), answers=bool(args.answers),
+            trade_day=args.trade_day.isoformat(), answers=bool(args.answers or args.decider_mailbox),
             stretch=dict(market=args.market, start_after_minutes=args.start_after_minutes,
                          stop_after_minutes=args.stop_after_minutes,
                          source="capture" if args.capture else "replay of a stored capture" if args.replay_capture
                          else "stored tape")))
     except GoRefused as error:
         p.error(str(error))
+
+    if args.decider_mailbox:
+        used = mailbox_used(args.decider_mailbox)
+        if used:
+            p.error(f"--decider-mailbox {args.decider_mailbox} already holds {used}: use a folder no run has used")
 
     def refuse(reason):
         # A start Greg made and the runner refuses is a failure. The phone hears of it when both
@@ -346,7 +366,9 @@ def main():
             started=started, captured=args.capture or args.replay_capture, capture_connection=args.capture_connection,
             replay_capture=args.replay_capture is not None, capture_commit=args.capture_commit, replay_receipt=receipt,
             execution_plan=execution_plan, plan_source=plan_source, paced_from_ns=paced_from,
-            answers=FileAnswers(args.answers) if args.answers else None, go=go,
+            answers=FileAnswers(args.answers) if args.answers else None,
+            decider=MailboxDecider(args.decider_mailbox, args.decider_timeout_s) if args.decider_mailbox else None,
+            decider_mbo_window_s=args.decider_mbo_window_s, go=go,
         )
         pub = Publication(s, url, push_url)
         pending = deque()
