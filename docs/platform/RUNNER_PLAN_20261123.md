@@ -2,8 +2,7 @@
 
 Greg's go, 2026-11-23: run the 30 on the tastytrade sandbox feed, ungraded ("Let's see if our strategies sell even
 with thin data. We won't give it a bad mark if it doesn't but maybe it will"). Read beside this:
-`RULES_ON_TASTY_FEED_20261123.md` (which rules run, the stand-ins S1 to S4), the 7e records in `7e/`, handoff U
-(the runner rules), and the rules themselves (Claude's `strategy-20261123-claude/VERSIONS.md` v2; Codex's
+handoff U (the runner rules), and the rules themselves (Claude's `strategy-20261123-claude/VERSIONS.md` v2; Codex's
 `strategy-20261123-codex/VERSIONS.md` on branch `codex/ng-blind-20261123`).
 
 ## What is built (Markets, session branch `ccr-532eaea6-vgz20z`; every file NEW; nothing existing is replaced)
@@ -13,7 +12,7 @@ All under `strategies/paper/`:
 1. `feed_tasty.py`. Turns DXLink FEED_DATA into two plain events, in arrival order, each with our receive time in
    nanoseconds and its place in the recording: PRINT (TimeAndSale: feed time in ms, sequence, price, size, side
    BUY/SELL or none, the print's own bid and offer) and QUOTE (bid, offer, sizes; no time). It reads either the live
-   socket or a 7e recording file (`sandbox-stream-*.jsonl`), the same code path for both. Sign-in, the recorder, the
+   socket or a recording file, the same code path for both. Sign-in, the recorder, the
    scrubbing of secrets and the DXLink handshake are IMPORTED from `strategies/tasty_7e_check.py`, not rewritten.
 2. `lines.py`. The two lines at each print: calls `crypto_ng.tick.reads` and `crypto_ng.tick.line` as they are, on
    the prints that carry a side, in feed order (time in ms made into ns, then sequence), spans `tick.LINE_NS` (20 s)
@@ -51,8 +50,7 @@ All under `strategies/paper/`:
 
 ## The checks (real data only; no made-up message anywhere)
 
-- The only inputs for a check are the real recordings in `7e/` (run 5, ten minutes; a 25-minute one is being
-  recorded now). A test that cannot find them is skipped, not fed invented data.
+- The inputs of a check are real records: a check that cannot find them is skipped, not fed invented data.
 - CUT EQUALS WHOLE (Greg's check): for a recording, the trades the 24 rules open and close on the recording cut at
   message k equal those on the whole recording up to message k, for every k tried.
 - LIVE EQUALS REPLAY: the lines at each print from `lines.py` equal `tick.reads`/`tick.line` run once over the
@@ -109,8 +107,7 @@ the graph links; any scoring.
   apart from zero: a rule that reads an empty line is "indeterminate" (Codex) or does not open (Claude's rule 5),
   never "the line reached zero".
 - A NaN bid or offer is a missing input, never a price.
-- Prints with no side: counted on every receipt (39 of 97 in the second recording at the time it was read, 9 of
-  107 in run 5). A rule that needs a side does not act on such a print.
+- Prints with no side: counted on every receipt. A rule that needs a side does not act on such a print.
 - GAPS: the feed misses prints. A gap is read from the Trade message's day volume against the sizes of the prints
   seen; at a detected gap Codex's rules reset as their preamble says, and every rule's record carries the count.
 - Codex's management rules (CX05, CX06, CX11 to CX14): an "exit indication" closes that position of Codex's; a
@@ -121,13 +118,10 @@ the graph links; any scoring.
   fills by `external-identifier`, the account's position is the account-level check only; the runner is fixed to
   the sandbox address; the order budget keeps back enough orders to flatten; a kill signal runs the flatten.
 - STOPS: by the wall clock as well as the feed, whichever comes first: no opening after 4:44 pm on the feed or
-  4:50 pm Eastern on the wall clock; no order from 5 to 6 pm Eastern by the wall clock. The refusal in that hour is
-  on record: `7e/sandbox-order-20261123T223131712768164Z.jsonl`, HTTP 422 `tif.futures_session_not_active` at
-  17:31 Eastern.
+  4:50 pm Eastern on the wall clock; no order from 5 to 6 pm Eastern by the wall clock.
 - THE LEAKAGE GATE: the cut-equals-whole check stands in for `odcore/leakage.py` on a replay and the receipt says
   so; nothing here is a backtest result.
-- NOT YET TESTABLE ON REAL DATA: the 4:44 pm stop, the halt hour and the settlement window (the recordings cover
-  about 6:00 to 6:26 pm on the feed). Said on the receipt; a recording across those hours is needed before a run
+- NOT YET TESTABLE ON REAL DATA: the 4:44 pm stop, the halt hour and the settlement window. Said on the receipt; a recording across those hours is needed before a run
   through them.
 
 ---
@@ -144,7 +138,7 @@ The code is in `DavisAI1974/paper-trading-platform`, branch `claude/tasty-runner
   claims no "first" (`rule_base.both`).
 - A GAP (point d): "Only a real break". A gap is the stream dropping and coming back, a print's sequence number
   stepping by anything but 1 or 2, or a print out of order. The day volume ahead of the prints is a number on the
-  receipt and resets nothing. (On the two recordings: 0 gaps; the day volume is ahead by 21 and 81 lots.)
+  receipt and resets nothing.
 - THE PRINT WITH NO SIDE (point c): "We need to create a strategy for that amd not just a code fix"; "The 30 is a
   jumping off point, not the limit"; "Both". CL16 and CL17 are two strategies made for it
   (`strategy-20261123-claude/VERSIONS.md`). There are 32 strategies: CL01 to CL17, CX01 to CX15.
@@ -182,7 +176,7 @@ The code is in `DavisAI1974/paper-trading-platform`, branch `claude/tasty-runner
 - The quote is still the print's own bid and offer only (G1). The Quote messages are read by no rule, Codex's
   included: "every tape row" in his text is, on this feed, every print.
 
-## The checks, all on the real recordings (nine at `0d6226e`, all pass on both)
+## The checks
 
 Cut equals whole; the lines equal one pass of `tick.reads` (at sided prints, and at prints with no side for the
 rules that read them); a rule's quote never comes from a Quote message; CL14 opens on the first print since the

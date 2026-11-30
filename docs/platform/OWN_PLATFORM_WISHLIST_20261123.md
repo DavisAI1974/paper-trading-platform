@@ -52,7 +52,7 @@
 
 ## THE DATA
 
-- [x] **5.** Order-by-order feed: every single order with its id, every trade with its buy/sell side, nanosecond times. The tastytrade sandbox feed gave best bid/ask and last trade only so far, which is why we build our own.
+- [x] **5.** Order-by-order feed: every single order with its id, every trade with its buy/sell side, nanosecond times.
 
   **Included upstream.** Databento MBO and NautilusTrader’s adapter support order-level data. Our purchased reader preserves the raw fields, including unavailable aggressor information. [MBO adapter](https://github.com/nautechsystems/nautilus_trader/blob/v1.231.0/docs/integrations/databento.md) · [Reader](../../paper_platform/feed.py)
 
