@@ -140,9 +140,17 @@ class MailboxDecider:
                 # The question is closed: a small file says so, with the wall time, so an answer that comes later is told apart
                 # (the carrier lists it apart; nothing here reads it). Written whole, moved into place.
                 closed = box / "closed.json.part"
-                closed.write_text(json.dumps(dict(closed_at_wall_ns=self.wall(), waited_s=self.timeout_s, reason=reason),
-                                             sort_keys=True), encoding="utf8")
-                os.replace(closed, box / "closed.json")
+                try:
+                    closed.write_text(json.dumps(dict(closed_at_wall_ns=self.wall(), waited_s=self.timeout_s, reason=reason),
+                                                 sort_keys=True), encoding="utf8")
+                    os.replace(closed, box / "closed.json")
+                except OSError as error:
+                    # the answer is still "none", and the journal line says in its own words that the marker was not written
+                    reason = f"{reason}; closed.json could not be written: {type(error).__name__}: {error}"
+                    try:
+                        closed.unlink()
+                    except OSError:
+                        pass
                 return no_answer(sequence, reason)
             self.sleep(self.poll_s)
 
