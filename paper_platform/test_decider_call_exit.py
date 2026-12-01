@@ -90,16 +90,26 @@ def test_under_a_plan_with_no_such_exit_a_rules_close_sends_an_order_again():
 
 # ---- P2: the hold call asked inside the step (paper_execution.ask_hold_calls).
 # The tick's identity and its best bid and best offer are a real kept tick (signal 11 of paper run 036ed..., read by
-# test_answers from markets-data). STAND-IN, named: the message wrapper around them (the keys market() reads), the
-# one resting bid that gives the cross something to take, and the trade's position (set as a fill would set it).
+# test_answers from markets-data at its named commit): _R, _BID, _ASK and the file reference _REF stay as stored.
 from paper_platform.test_answers import _ASK, _BID, _R, _REF  # noqa: E402
 
 
-def _message(received, action, order_change, reference_index, side="B", price=_BID):
+# ------------------------------------------------------------------ SEPARATED SECTION: a real tick in a message wrapper
+# The kept journal holds the tick's identity, its best bid and offer and the reference of the file it was read from, and holds NO
+# message (no order change, no action, side, size, price, order id, flags). So every message below is a real tick's values in a
+# wrapper this check builds, and each thing the stored record does not hold is named here:
+# change: the wrapper's `period` ("trade day"); `cursor` and `record_index` (0, 1, 2 for the three messages in the order they are
+# handed, where the stored tick's own index is _REF[1]); `raw.ts_event` (received - 1 ns); `raw.action`, `raw.side`, `raw.size`
+# (5), `raw.price` (the real best offer for the offer, the real best bid for the bid), `raw.flags` (128), `raw.sequence`
+# (the message's index), `raw.instrument_id` (150611, the plan's); `order_change` (the offer rests as the order 7 of side A, the
+# bid as the order 8 of side B: two orders of two ids, and the third message repeats the bid's order 8 unchanged); the three
+# received times (_R - 1, _R, _R + 1000 ns, or the one a check hands in). What is real in each: source_sha256 (_REF[0]),
+# best_bid (_BID), best_ask (_ASK).
+def _message(received, action, order_change, reference_index, side="B", price=_BID, order_id=8):
     return dict(period="trade day", cursor=reference_index, source_sha256=_REF[0], record_index=reference_index,
                 best_bid=_BID, best_ask=_ASK, order_change=order_change,
                 raw=dict(instrument_id=150611, ts_event=received - 1, ts_recv=received, action=action, side=side,
-                         size=5, price=price, order_id=7, flags=128, sequence=reference_index))
+                         size=5, price=price, order_id=order_id, flags=128, sequence=reference_index))
 
 
 # CHECK DEVICES, named as devices (they are not deciders and decide nothing about a market): they answer in the
@@ -131,7 +141,7 @@ def _held(plan=_CALL, hook=None, long=True):
     # a resting offer of 5 on the real best offer and a resting bid of 5 on the real best bid (the matching engine
     # finds no market, and fills nothing, while either side of its book is empty), then the trade's position as its
     # fill left it (stand-in)
-    ex.market(_message(_R - 1, "A", dict(old=None, new=(_ASK, 5, "A", 0)), 0, side="A", price=_ASK))
+    ex.market(_message(_R - 1, "A", dict(old=None, new=(_ASK, 5, "A", 0)), 0, side="A", price=_ASK, order_id=7))
     ex.market(_message(_R, "A", dict(old=None, new=(_BID, 5, "B", 0)), 1))
     venue = ex.venues["CL01"]
     venue.inventory["t1"] = 1 if long else -1
