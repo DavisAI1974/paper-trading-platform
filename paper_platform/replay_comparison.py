@@ -1,10 +1,17 @@
 """Compare strategy decisions in two completed markets-data journals."""
 
 import argparse
+import gzip
 import hashlib
 from itertools import zip_longest
 import json
 from pathlib import Path
+
+
+def open_journal(folder):
+    """The run's journal in either form, its bytes unpacked."""
+    packed = folder / "events.jsonl.gz"
+    return gzip.open(packed, "rb") if packed.exists() else (folder / "events.jsonl").open("rb")
 
 
 def read_receipt(folder):
@@ -22,7 +29,7 @@ def decisions(folder, receipt, *, execution=False):
     journal_hash = hashlib.sha256()
     count = 0
     last = None
-    with (folder / "events.jsonl").open("rb") as journal:
+    with open_journal(folder) as journal:
         for raw in journal:
             journal_hash.update(raw)
             event = json.loads(raw)

@@ -1,5 +1,6 @@
 """One authorized paper session. The raw DBN stays in the input archive, addressed by hash and record."""
 
+import gzip
 import hashlib
 from importlib.metadata import version
 import json
@@ -202,12 +203,16 @@ class Session:
     # Rows of kind `answer` written for the answers file and for failures; touched only when answers are on.
     answer_rows_taken = 0
     answer_failure_rows = 0
+    journal_path = None                # where the journal is written; None: the plain events.jsonl of the run's folder
 
     def __init__(
         self, data_root, trade_day, *, message_budget, output_budget, market_key="nymex-ng", on_event=None,
         started=None, execution_plan=None, captured=None, plan_source=None, capture_connection=None,
         replay_capture=False, capture_commit=None, replay_receipt=None, paced_from_ns=None,
         answers=None, answer_close=False, decider=None, decider_mbo_window_s=None, go=None,
+        # gzip_journal: the journal is written gzip as it is made (events.jsonl.gz): the same rows, byte for byte once unpacked, and
+        # the receipt's events.jsonl digest is of those bytes. Publication of such a journal is not built (refused). Off unless given.
+        gzip_journal=False,
         # hold_call: a function the session's owner gives, asked inside the step under a plan whose exit is
         # decider_call (paper_execution.ask_hold_calls). None = no call is asked and no trade is closed by it.
         hold_call=None,
@@ -345,7 +350,9 @@ class Session:
             sources = self.feed.sources
         self.folder = self.data_root / "paper-trading" / self.run
         self.folder.mkdir(parents=True, exist_ok=False)
-        self.journal = (self.folder / "events.jsonl").open("x", encoding="utf8", newline="\n")
+        self.journal_path = self.folder / ("events.jsonl.gz" if gzip_journal else "events.jsonl")
+        self.journal = (gzip.open(self.journal_path, "xt", encoding="utf8", newline="\n") if gzip_journal
+                        else self.journal_path.open("x", encoding="utf8", newline="\n"))
         self.receives = (self.folder / "receive-ns.u64le").open("xb")
         self.initial = dict(
             run=self.run,
@@ -654,7 +661,7 @@ class Session:
         building = time.monotonic_ns()  # building the question is the decider's cost too: counted in waited_ns
         question = dict(sequence=sequence, rule=e["rule"], side=e.get("side"), trade_id=e["trade_id"],
                         tape_received_ns=e.get("received"), exchange_ns=e.get("exchange"),
-                        journal=str(self.folder / "events.jsonl"))
+                        journal=str(self.journal_path or self.folder / "events.jsonl"))
         extra = {}
         lines = self._lines_at(e)
         if lines is not None:
@@ -1197,6 +1204,9 @@ class Session:
                 self.receives.close()
                 self.journal.close()
                 files = {p.name: digest(p) for p in self.folder.iterdir() if p.is_file()}
+                if self.journal_path is not None and self.journal_path.suffix == ".gz":      # the digest of the journal's own rows, unpacked, under its usual name
+                    with gzip.open(self.journal_path, "rb") as unpacked:
+                        files["events.jsonl"] = hashlib.file_digest(unpacked, "sha256").hexdigest()
                 receipt = dict(
                     **self.initial, status=reason, delivered=self.cursor + 1, events=self.events, files=files,
                     first_live_decision_cursor=self.first_live_decision_cursor, shutdown=self.shutdown_evidence,

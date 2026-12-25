@@ -36,6 +36,8 @@ class GitJournal:
     def __init__(self, session, publication, *, newest_only=False, follower=None, launcher=launch_follower):
         # follower: dict(markets=<Markets checkout>, data=<markets-data checkout>) or None. When given, the
         # first successful push of the run's branch starts the live graph follower once (`_start_follower`).
+        if getattr(session, "journal_path", None) is not None and session.journal_path.suffix == ".gz":
+            raise ValueError("publishing a gzip journal is not built: the run is not started with one")
         self.follower, self.launcher, self.follower_done = follower, launcher, False
         if follower is None:
             session.initial["graph_follower"] = dict(

@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -12,12 +13,13 @@ from urllib.parse import urlsplit
 import requests
 
 from .api import wire
+from .replay_comparison import open_journal
 
 
 def batches(folder, receipt, size=128):
     batch = []
     events = 0
-    with (folder / "events.jsonl").open(encoding="utf-8") as journal:
+    with io.TextIOWrapper(open_journal(folder), encoding="utf-8") as journal:
         for line in journal:
             event = json.loads(line)
             if (event["run"] != folder.name or event["market"] != receipt["market"]
@@ -72,7 +74,7 @@ def main():
         parser.error("supply the paper run ID")
     folder = args.data / "paper-trading" / args.run
     receipt = json.loads((folder / "receipt.json").read_text(encoding="utf-8"))
-    with (folder / "events.jsonl").open("rb") as journal:
+    with open_journal(folder) as journal:
         if receipt["run"] != args.run or hashlib.file_digest(journal, "sha256").hexdigest() != receipt["files"]["events.jsonl"]:
             raise ValueError("journal does not match the published receipt")
 
